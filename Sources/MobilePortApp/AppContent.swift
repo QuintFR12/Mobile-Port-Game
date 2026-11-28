@@ -65,17 +65,44 @@ final class SandboxViewModel: ObservableObject {
     var selectedContainer: SandboxContainer? {
         room?.world.containers.first(where: { $0.id == selectedContainerID })
     }
+    var activePlanLayer: Int? {
+        guard let room else { return nil }
+        return room.world.unloadPlan.activeLayer(in: room.world.containers)
+    }
+    var activeLayerPlanContainers: [SandboxContainer] {
+        guard let room, let layer = activePlanLayer else { return [] }
+        return room.world.unloadPlan.pendingContainers(on: layer, in: room.world.containers)
+    }
+    var activeLayerContainers: [SandboxContainer] {
+        guard let room, let layer = activePlanLayer else { return [] }
+        return room.world.containers.filter {
+            $0.source == .barge && $0.bargePosition?.layer == layer
+                && $0.location == .source(.barge)
+        }
+    }
+    var blockedActiveLayerContainers: [SandboxContainer] {
+        guard let room, let layer = activePlanLayer else { return [] }
+        return room.world.unloadPlan.blockedContainers(on: layer, world: room.world)
+    }
     var remainingPlanContainers: [SandboxContainer] {
-        guard let room else { return [] }
-        return room.world.unloadPlan.containerIDs
-            .filter { !room.world.unloadPlan.unloadedContainerIDs.contains($0) }
-            .compactMap { id in
-                room.world.containers.first(where: { $0.id == id })
-            }
+        activeLayerPlanContainers
             .filter {
                 if case .source = $0.location { return true }
                 return false
             }
+    }
+
+    var activeLayerStatusText: String {
+        guard let layer = activePlanLayer else { return "Losplan afgerond" }
+        if !blockedActiveLayerContainers.isEmpty {
+            return "Laag \(layer) geblokkeerd door resterende lading boven een opdracht"
+        }
+        if let crane, let heldID = crane.heldContainerID,
+           activeLayerPlanContainers.contains(where: { $0.id == heldID }) {
+            return "Laag \(layer) · container onderweg"
+        }
+        let count = activeLayerPlanContainers.count
+        return "Laag \(layer) · \(count) opdracht\(count == 1 ? "" : "en") te lossen"
     }
 
     var unloadPlanProgressText: String {
@@ -92,10 +119,15 @@ final class SandboxViewModel: ObservableObject {
 
     func selectContainer(_ container: SandboxContainer) {
         guard hasCrane, crane?.heldContainerID == nil,
-              remainingPlanContainers.contains(where: { $0.id == container.id }),
+              room?.world.unloadPlan.containerIDs.contains(container.id) == true,
+              room?.world.unloadPlan.unloadedContainerIDs.contains(container.id) == false,
               case .source = container.location else { return }
+        if let activePlanLayer, container.bargePosition?.layer != activePlanLayer {
+            statusMessage = "Maak eerst laag \(activePlanLayer) af; daarna komt laag \(container.bargePosition?.layer ?? 0) aan de beurt."
+            return
+        }
         if let room, SandboxWorldMutation.isBlockedOnBarge(container, world: room.world) {
-            statusMessage = "Er staat een container boven deze container. Los die eerst."
+            statusMessage = "Deze opdracht is geblokkeerd door resterende lading erboven. Die lading zit niet in het losplan."
             return
         }
         selectedContainerID = container.id
@@ -202,11 +234,16 @@ final class SandboxViewModel: ObservableObject {
             }
             return
         }
+        let unloadingLayer = selectedContainer?.bargePosition?.layer
         refresh()
         clearContainerSelection()
-        statusMessage = room?.world.unloadPlan.isComplete == true
-            ? "Losplan voltooid. De overige containers blijven aan boord."
-            : "Container gelost op \(destination.title). Kies zelf de volgende container."
+        if room?.world.unloadPlan.isComplete == true {
+            statusMessage = "Losplan voltooid. De overige containers blijven aan boord."
+        } else if let unloadingLayer, let nextLayer = activePlanLayer, nextLayer < unloadingLayer {
+            statusMessage = "Laag \(unloadingLayer) afgerond. Laag \(nextLayer) is nu aan de beurt."
+        } else {
+            statusMessage = "Container gelost op \(destination.title). Kies een opdracht op laag \(activePlanLayer ?? unloadingLayer ?? 1)."
+        }
     }
 
     private func clearContainerSelection() {
@@ -259,9 +296,11 @@ private struct BargePlanView: View {
                             .font(.headline)
                         Text("Blauw: lossen · oranje: geblokkeerd · grijs: blijft aan boord. Een 40ft-container beslaat twee vakken.")
                             .font(.subheadline)
+                        Text("De hoogste laag met open losopdrachten is actief. Resterende lading die een opdracht blokkeert blijft staan; die wordt nooit automatisch gelost.")
+                            .font(.subheadline)
                         Text("Schematisch voorbeeld: de 3D-haven en kraan zijn nog niet ingericht voor alle posities en zes lagen.")
                             .font(.caption)
-                        Text(model.unloadPlanProgressText)
+                        Text("\(model.unloadPlanProgressText) · \(model.activeLayerStatusText)")
                         if model.crane?.heldContainerID != nil {
                             Text("De vastgehouden container staat niet meer op het schip; voortgang telt na het lossen.")
                                 .font(.caption)
@@ -289,7 +328,7 @@ private struct BargePlanView: View {
 
     private func layerGrid(room: SandboxRoom, layer: Int) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text("Laag \(layer)\(layer == 1 ? " · bodem" : layer == 6 ? " · bovenste laag" : "")")
+            Text("Laag \(layer)\(layer == 1 ? " · bodem" : layer == 6 ? " · bovenste laag" : "")\(model.activePlanLayer == layer ? " · actief" : "")")
                 .font(.headline)
             HStack(spacing: 2) {
                 Text("Breed").frame(width: 40)
@@ -417,6 +456,89 @@ enum HarborCameraMode: String, CaseIterable, Identifiable {
     }
 }
 
+private struct ActiveBargeLayerPlanView: View {
+    @ObservedObject var model: SandboxViewModel
+    let openPlan: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text(model.activeLayerStatusText)
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Alle lagen", action: openPlan)
+                    .font(.caption.bold())
+                    .buttonStyle(.bordered)
+            }
+            if let layer = model.activePlanLayer {
+                Canvas { context, size in
+                    let labelWidth: CGFloat = 24
+                    let boardWidth = size.width - labelWidth
+                    let cellWidth = boardWidth / 15
+                    let rowHeight = size.height / 4
+                    for row in 0..<4 {
+                        let rowRect = CGRect(x: labelWidth, y: CGFloat(row) * rowHeight,
+                                             width: boardWidth, height: rowHeight)
+                        context.fill(Path(rowRect), with: .color(.white.opacity(0.06)))
+                        context.draw(
+                            Text("\(row + 1)")
+                                .font(.system(size: 8, weight: .medium))
+                                .foregroundColor(.white.opacity(0.8)),
+                            at: CGPoint(x: labelWidth / 2, y: (CGFloat(row) + 0.5) * rowHeight)
+                        )
+                    }
+
+                    var grid = Path()
+                    for column in 0...15 {
+                        let x = labelWidth + CGFloat(column) * cellWidth
+                        grid.move(to: CGPoint(x: x, y: 0))
+                        grid.addLine(to: CGPoint(x: x, y: size.height))
+                    }
+                    for row in 0...4 {
+                        let y = CGFloat(row) * rowHeight
+                        grid.move(to: CGPoint(x: labelWidth, y: y))
+                        grid.addLine(to: CGPoint(x: size.width, y: y))
+                    }
+                    context.stroke(grid, with: .color(.white.opacity(0.22)), lineWidth: 0.5)
+
+                    for container in model.activeLayerContainers {
+                        guard let position = container.bargePosition,
+                              position.layer == layer else { continue }
+                        let rect = CGRect(
+                            x: labelWidth + CGFloat(position.slot - 1) * cellWidth + 1,
+                            y: CGFloat(position.row - 1) * rowHeight + 1,
+                            width: cellWidth * CGFloat(container.length.rawValue / 20) - 2,
+                            height: rowHeight - 2
+                        )
+                        let color: Color
+                        if model.room?.world.unloadPlan.containerIDs.contains(container.id) != true {
+                            color = .gray
+                        } else if model.blockedActiveLayerContainers.contains(where: { $0.id == container.id }) {
+                            color = .orange
+                        } else {
+                            color = .cyan
+                        }
+                        context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(color))
+                        context.draw(
+                            Text(container.length == .fortyFeet ? "40" : "20")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundColor(.black),
+                            at: CGPoint(x: rect.midX, y: rect.midY)
+                        )
+                    }
+                }
+                .frame(height: 44)
+                .accessibilityLabel("Bovenaanzicht laag \(layer), 4 rijen breed en 15 TEU-posities lang.")
+            }
+        }
+        .padding(7)
+        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .contain)
+    }
+}
+
 struct SandboxWorldView: View {
     @ObservedObject var model: SandboxViewModel
     let room: SandboxRoom
@@ -509,6 +631,7 @@ struct SandboxWorldView: View {
                 }
                 dashboardMetrics
                 ipadAssignment
+                ActiveBargeLayerPlanView(model: model) { showUnloadPlan = true }
             }
             .padding(.horizontal, 16)
             .padding(.top, 4)
@@ -613,21 +736,32 @@ struct SandboxWorldView: View {
     }
 
     private func phoneLayout(size: CGSize) -> some View {
-        ScrollView {
-            VStack(spacing: 14) {
+        VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 roomHeader
-                cameraMenu
-                harborScene.frame(height: portraitSceneHeight(size))
-                gameControls(availableWidth: size.width - 32)
-                dashboardAndHelp
+                ActiveBargeLayerPlanView(model: model) { showUnloadPlan = true }
             }
             .frame(maxWidth: 1_050)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 10)
-            .padding(.bottom, 12)
+            .padding(.top, 4)
+
+            ScrollView {
+                VStack(spacing: 14) {
+                    cameraMenu
+                    harborScene.frame(height: portraitSceneHeight(size))
+                    gameControls(availableWidth: size.width - 32)
+                    dashboardAndHelp
+                }
+                .frame(maxWidth: 1_050)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 12)
+            }
+            .scrollDisabled(input.active)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollDisabled(input.active)
-        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var roomHeader: some View {

@@ -519,6 +519,49 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertEqual(completedWorld.contracts.first?.progress, 3)
     }
 
+    func testActiveUnloadLayerAdvancesAfterPlannedTasksOnly() {
+        var world = SandboxWorld()
+        let planned = world.unloadPlan.containerIDs.compactMap { id in
+            world.containers.first(where: { $0.id == id })
+        }
+        let remainingCargo = world.containers.first {
+            $0.source == .barge && !world.unloadPlan.containerIDs.contains($0.id)
+        }!
+        let upper = planned.first { $0.bargePosition?.layer == 2 }!
+
+        XCTAssertEqual(world.unloadPlan.activeLayer(in: world.containers), 2)
+        XCTAssertTrue(world.unloadPlan.markUnloaded(upper.id))
+        XCTAssertEqual(world.unloadPlan.activeLayer(in: world.containers), 1)
+        XCTAssertTrue(world.containers.contains(remainingCargo))
+        XCTAssertEqual(Set(world.unloadPlan.pendingContainers(on: 1, in: world.containers).map(\.id)),
+                       Set(planned.filter { $0.bargePosition?.layer == 1 }.map(\.id)))
+
+        for container in planned where container.bargePosition?.layer == 1 {
+            XCTAssertTrue(world.unloadPlan.markUnloaded(container.id))
+        }
+        XCTAssertNil(world.unloadPlan.activeLayer(in: world.containers))
+        XCTAssertTrue(world.containers.contains(remainingCargo))
+    }
+
+    func testUnplannedCargoBlocksAnActiveUnloadTaskWithoutBecomingAPlanTask() {
+        let planned = SandboxContainer(
+            source: .barge, location: .source(.barge),
+            bargePosition: BargePosition(row: 2, slot: 7, layer: 1)
+        )
+        let staying = SandboxContainer(
+            source: .barge, location: .source(.barge),
+            bargePosition: BargePosition(row: 2, slot: 7, layer: 2)
+        )
+        var world = SandboxWorld()
+        world.containers = [planned, staying]
+        world.unloadPlan = SandboxUnloadPlan(ship: .barge, containerIDs: [planned.id])
+
+        XCTAssertEqual(world.unloadPlan.activeLayer(in: world.containers), 1)
+        XCTAssertEqual(world.unloadPlan.blockedContainers(on: 1, world: world).map(\.id), [planned.id])
+        XCTAssertEqual(world.unloadPlan.pendingContainers(on: 1, in: world.containers).map(\.id), [planned.id])
+        XCTAssertFalse(world.unloadPlan.containerIDs.contains(staying.id))
+    }
+
     func testBargeFortyFootFootprintAndBlockingOnEitherSlot() {
         let position = BargePosition(row: 2, slot: 7, layer: 1)
         XCTAssertTrue(position.occupies(slot: 7, length: .fortyFeet))

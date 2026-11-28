@@ -374,6 +374,29 @@ public struct SandboxUnloadPlan: Codable, Equatable, Sendable {
     public var completedCount: Int { unloadedContainerIDs.intersection(containerIDs).count }
     public var isComplete: Bool { completedCount == containerIDs.count }
 
+    public func activeLayer(in containers: [SandboxContainer]) -> Int? {
+        containerIDs
+            .filter { !unloadedContainerIDs.contains($0) }
+            .compactMap { id in containers.first(where: { $0.id == id })?.bargePosition?.layer }
+            .max()
+    }
+
+    public func pendingContainers(on layer: Int, in containers: [SandboxContainer]) -> [SandboxContainer] {
+        containerIDs
+            .filter { !unloadedContainerIDs.contains($0) }
+            .compactMap { id in containers.first(where: { $0.id == id }) }
+            .filter { $0.bargePosition?.layer == layer }
+    }
+
+    public func blockedContainers(on layer: Int, world: SandboxWorld) -> [SandboxContainer] {
+        pendingContainers(on: layer, in: world.containers).filter {
+            if case .source(.barge) = $0.location {
+                return SandboxWorldMutation.isBlockedOnBarge($0, world: world)
+            }
+            return false
+        }
+    }
+
     @discardableResult
     public mutating func markUnloaded(_ containerID: UUID) -> Bool {
         guard containerIDs.contains(containerID) else { return false }

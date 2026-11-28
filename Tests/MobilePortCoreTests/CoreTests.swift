@@ -73,6 +73,74 @@ final class SandboxWorldTests: XCTestCase {
         }
     }
 
+    func testProportionalMovementIsBoundedAndRequiresOwner() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        let other = session.join(roomID: room.id, playerName: "B")!.world.players[1].id
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: player, x: 1, z: 0, height: 0, seconds: 0.1))
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: other, x: 1, z: 0, height: 0, seconds: 0.1))
+        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, x: 0.25, z: -0.5, height: 0, seconds: 0.2))
+        var crane = session.roomSnapshot()!.world.cranes[0]
+        XCTAssertEqual(crane.positionX, 0.1, accuracy: 0.00001)
+        XCTAssertEqual(crane.positionZ, -1.2, accuracy: 0.00001)
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: player, x: 0, z: 0, height: 0, seconds: 0.2))
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: player, x: .nan, z: 0, height: 0, seconds: 0.2))
+        for _ in 0..<20 {
+            _ = session.moveCrane(craneID: "kraan-1", playerID: player, x: 1, z: -1, height: 0, seconds: 0.5)
+        }
+        crane = session.roomSnapshot()!.world.cranes[0]
+        XCTAssertEqual(crane.positionX, 3.5)
+        XCTAssertEqual(crane.positionZ, -4)
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: player, x: 1, z: -1, height: 0, seconds: 0.5))
+        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, x: 0, z: 0, height: -0.5, seconds: 0.25))
+        crane = session.roomSnapshot()!.world.cranes[0]
+        XCTAssertEqual(crane.spreaderLevel, 2.75, accuracy: 0.00001)
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: player, x: -1, z: 0, height: 0, seconds: 0.25))
+    }
+
+    func testRouteFollowsContainerAndEndsOnDelivery() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        let container = room.world.containers[1]
+        let destination = SandboxWorldMutation.suggestedDestination(for: container.source)
+        XCTAssertEqual(destination, .truck)
+        XCTAssertEqual(SandboxRoute.active(in: room.world, containerID: container.id, destination: destination)?.stage, .collect)
+        XCTAssertNil(SandboxRoute.active(in: room.world, containerID: nil, destination: destination))
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        move(session, player, .forward, 6)
+        move(session, player, .down, 3)
+        XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: container.id))
+        XCTAssertEqual(SandboxRoute.active(in: session.roomSnapshot()!.world, containerID: container.id, destination: destination)?.stage, .deliver)
+        move(session, player, .up, 3)
+        move(session, player, .right, 6)
+        move(session, player, .backward, 11)
+        move(session, player, .down, 3)
+        XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: destination))
+        XCTAssertNil(SandboxRoute.active(in: session.roomSnapshot()!.world, containerID: container.id, destination: destination))
+    }
+
+    func testFractionalAlignmentAndSafeLowering() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        let container = room.world.containers[1]
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        move(session, player, .forward, 6)
+        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, x: 0.2, z: 0, height: 0, seconds: 0.5))
+        move(session, player, .down, 3)
+        XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: container.id))
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: player, x: 0, z: 0, height: -1, seconds: 0.5))
+        move(session, player, .up, 3)
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: player, x: 0, z: 0, height: -1, seconds: 0.5))
+        move(session, player, .right, 6)
+        move(session, player, .backward, 11)
+        move(session, player, .down, 3)
+        XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .truck))
+    }
+
     func testHelpRequestsAreCappedAtTwoPerPlayer() {
         let session = InProcessSandboxSession(capacity: 2)
         let room = session.joinOrCreate(playerName: "A")

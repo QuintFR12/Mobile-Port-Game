@@ -87,45 +87,48 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
     }
 
     public func moveCrane(craneID: String, playerID: String, direction: CraneDirection) -> Bool {
+        switch direction {
+        case .left: return moveCrane(craneID: craneID, playerID: playerID, x: -1, z: 0, height: 0, seconds: 0.25)
+        case .right: return moveCrane(craneID: craneID, playerID: playerID, x: 1, z: 0, height: 0, seconds: 0.25)
+        case .forward: return moveCrane(craneID: craneID, playerID: playerID, x: 0, z: -1, height: 0, seconds: 0.25)
+        case .backward: return moveCrane(craneID: craneID, playerID: playerID, x: 0, z: 1, height: 0, seconds: 0.25)
+        case .up: return moveCrane(craneID: craneID, playerID: playerID, x: 0, z: 0, height: 1, seconds: 0.5)
+        case .down: return moveCrane(craneID: craneID, playerID: playerID, x: 0, z: 0, height: -1, seconds: 0.5)
+        }
+    }
+
+    public func moveCrane(craneID: String, playerID: String, x: Double, z: Double, height: Double, seconds: Double) -> Bool {
         guard let activeRoomID, var room = rooms[activeRoomID],
               let index = room.world.cranes.firstIndex(where: { $0.id == craneID }),
-              room.world.cranes[index].ownerPlayerID == playerID else { return false }
+              room.world.cranes[index].ownerPlayerID == playerID,
+              x.isFinite, z.isFinite, height.isFinite, seconds.isFinite, seconds > 0 else { return false }
         var crane = room.world.cranes[index]
-        switch direction {
-        case .left, .right, .forward, .backward:
-            guard crane.spreaderLevel == SandboxWorldMutation.maxSpreaderLevel else { return false }
-            switch direction {
-            case .left: crane.positionX -= 0.5
-            case .right: crane.positionX += 0.5
-            case .forward: crane.positionZ -= 0.5
-            case .backward: crane.positionZ += 0.5
-            default: break
-            }
-            guard (-3.5...3.5).contains(crane.positionX),
-                  (-4.0...1.5).contains(crane.positionZ) else { return false }
-            crane.phase = crane.heldContainerID == nil ? .selected : .moving
-        case .up:
-            guard crane.spreaderLevel < SandboxWorldMutation.maxSpreaderLevel else { return false }
-            crane.spreaderLevel += 1
-            crane.phase = crane.heldContainerID == nil ? .selected : .lifting
-        case .down:
-            guard crane.spreaderLevel > 0 else { return false }
-            let destination = HarborDestination.allCases.first {
-                guard let point = SandboxLocation.destination($0).position else { return false }
-                return crane.positionX == point.x && crane.positionZ == point.z
-            }
-            if crane.heldContainerID != nil {
-                guard let destination,
-                      crane.spreaderLevel > SandboxWorldMutation.stackHeight(world: room.world, destination: destination) else {
-                    return false
-                }
-            } else if let destination,
-                      crane.spreaderLevel <= SandboxWorldMutation.stackHeight(world: room.world, destination: destination) {
-                return false
-            }
-            crane.spreaderLevel -= 1
-            crane.phase = crane.heldContainerID == nil ? .selected : .lowering
+        let previous = crane
+        let dt = min(seconds, 0.5)
+        let destination = HarborDestination.allCases.first {
+            SandboxWorldMutation.isAligned(crane, with: .destination($0))
         }
+        let floor: Double
+        if let destination {
+            floor = Double(SandboxWorldMutation.stackHeight(world: room.world, destination: destination))
+        } else {
+            floor = crane.heldContainerID == nil ? 0 : crane.spreaderLevel
+        }
+        let vertical = min(1, max(-1, height))
+        if vertical > 0 {
+            crane.spreaderLevel = min(3, crane.spreaderLevel + vertical * 2 * dt)
+        } else if vertical < 0, crane.spreaderLevel > floor {
+            crane.spreaderLevel = max(floor, crane.spreaderLevel + vertical * 2 * dt)
+        }
+        if previous.spreaderLevel >= 3, crane.spreaderLevel >= 3 {
+            crane.positionX = min(3.5, max(-3.5, crane.positionX + min(1, max(-1, x)) * 2 * dt))
+            crane.positionZ = min(1.5, max(-4, crane.positionZ + min(1, max(-1, z)) * 2 * dt))
+        }
+        guard crane != previous else { return false }
+        if crane.heldContainerID == nil { crane.phase = .selected }
+        else if crane.spreaderLevel > previous.spreaderLevel { crane.phase = .lifting }
+        else if crane.spreaderLevel < previous.spreaderLevel { crane.phase = .lowering }
+        else { crane.phase = .moving }
         room.world.cranes[index] = crane
         rooms[activeRoomID] = room
         return true
@@ -139,9 +142,8 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
               crane.heldContainerID == nil,
               var container = room.world.containers.first(where: { $0.id == containerID }),
               case .source = container.location,
-              let position = container.location.position,
-              crane.positionX == position.x, crane.positionZ == position.z,
-              crane.spreaderLevel == 0 else { return false }
+              SandboxWorldMutation.isAligned(crane, with: container.location),
+              crane.spreaderLevel < 0.05 else { return false }
         crane.phase = .lifting
         crane.heldContainerID = containerID
         container.location = .crane

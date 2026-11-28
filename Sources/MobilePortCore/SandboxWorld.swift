@@ -89,7 +89,7 @@ public struct SandboxCrane: Identifiable, Codable, Equatable, Sendable {
     public var ownerPlayerID: String?
     public var positionX: Double
     public var positionZ: Double
-    public var spreaderLevel: Int
+    public var spreaderLevel: Double
     public var phase: CranePhase
     public var heldContainerID: UUID?
 
@@ -236,6 +236,26 @@ public struct SandboxWorld: Codable, Equatable, Sendable {
     }
 }
 
+public struct SandboxRoute: Equatable, Sendable {
+    public enum Stage: Sendable { case collect, deliver }
+    public let containerID: UUID
+    public let source: HarborSource
+    public let destination: HarborDestination
+    public let stage: Stage
+
+    public static func active(in world: SandboxWorld, containerID: UUID?, destination: HarborDestination?) -> SandboxRoute? {
+        guard let containerID, let destination,
+              let container = world.containers.first(where: { $0.id == containerID }) else { return nil }
+        let stage: Stage
+        switch container.location {
+        case .source: stage = .collect
+        case .crane where world.cranes.contains(where: { $0.heldContainerID == containerID }): stage = .deliver
+        default: return nil
+        }
+        return SandboxRoute(containerID: containerID, source: container.source, destination: destination, stage: stage)
+    }
+}
+
 public enum LoadingValidation: Equatable, Sendable {
     case valid
     case noContainer
@@ -245,6 +265,17 @@ public enum LoadingValidation: Equatable, Sendable {
 
 public struct SandboxWorldMutation {
     public static let maxSpreaderLevel = 3
+    public static let alignmentTolerance = 0.22
+
+    public static func isAligned(_ crane: SandboxCrane, with location: SandboxLocation) -> Bool {
+        guard let point = location.position else { return false }
+        return abs(crane.positionX - point.x) <= alignmentTolerance
+            && abs(crane.positionZ - point.z) <= alignmentTolerance
+    }
+
+    public static func suggestedDestination(for source: HarborSource) -> HarborDestination {
+        source == .shortsea ? .truck : .train
+    }
 
     public static func stackHeight(world: SandboxWorld, destination: HarborDestination) -> Int {
         world.containers.filter { $0.location == .destination(destination) }.count
@@ -260,9 +291,8 @@ public struct SandboxWorldMutation {
         }
         let stackHeight = stackHeight(world: world, destination: destination)
         guard stackHeight < maxSpreaderLevel else { return .destinationUnavailable }
-        guard let position = SandboxLocation.destination(destination).position,
-              crane.positionX == position.x, crane.positionZ == position.z,
-              crane.spreaderLevel == stackHeight else {
+        guard isAligned(crane, with: .destination(destination)),
+              abs(crane.spreaderLevel - Double(stackHeight)) < 0.05 else {
             return .craneNotReady
         }
         return .valid

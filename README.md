@@ -68,12 +68,12 @@ Geteste onderwerpen: containers en lift/drops, room-capaciteit, matchmaking, hul
 ## Handmatige test
 
 1. De app opent automatisch een lokale kamer. Kies **Neem kraan in gebruik**.
-2. Kies een **container bij een schip**. Bestuur de kraan met **Links/Rechts** en de spreader met **Naar voren/Naar achteren** tot de coördinaten overeenkomen.
-3. Laat de spreader met **Spreader omlaag** zakken tot hoogte 0 en kies **Pak container vast**. Hef daarna de spreader naar hoogte 3; alleen de container beweegt, niet het schip.
-4. Kies **Treinwagon** of **Vrachtwagen** en stuur de container handmatig naar de doelcoördinaten. Laat de spreader zakken tot de aangegeven loshoogte en kies **Zet container neer**.
+2. De voorgestelde opdracht en gele pijl wijzen een container aan; de blauwe pijl wijst de bestemming aan. Je mag een andere container en bestemming kiezen.
+3. Houd de thumbstick vast: links/rechts verplaatst de kraan, voor/achter de spreader. De uitslag bepaalt de snelheid; loslaten stopt de beweging. Gebruik **Omlaag** tot hoogte 0 en kies **Vergrendel container**. Houd **Omhoog** vast tot hoogte 3; alleen de container beweegt, niet het schip.
+4. Stuur de container handmatig naar de blauwe pijl. Laat de spreader zakken tot de aangegeven loshoogte en kies **Ontgrendel container**.
 5. Herhaal met een volgende container. Met **Vraag hulp** kun je maximaal twee tijdelijke hulpverzoeken plaatsen.
 
-Elke druk beweegt een halve eenheid of één hoogteniveau, zonder animatie. Horizontale beweging kan alleen op hoogte 3. Met een container kan zakken alleen boven een bestemming; maximaal drie containers kunnen daar worden gestapeld. De kleuren verwijzen naar het bronschip, niet naar een verplichte bestemming.
+De route is een voorstel, geen verplichte bestemming. Horizontale beweging kan alleen op hoogte 3. Met een container kan zakken alleen boven een bestemming; maximaal drie containers kunnen daar worden gestapeld. De kleuren verwijzen naar het bronschip.
 
 De kraan toont groen **CONTAINER BEVESTIGD** wanneer een container vastzit en rood **GEEN CONTAINER** wanneer de grijper leeg is. De empty handler en reachstacker zijn nog niet geïmplementeerd; daar zijn de lampen dus nog niet zichtbaar.
 

@@ -52,7 +52,7 @@ final class SandboxViewModel: ObservableObject {
         }
         refresh()
         chooseNextContainer()
-        statusMessage = "Volg de gele pijl naar de container; de blauwe pijl toont de bestemming."
+        statusMessage = "Volg de pijl naar de container. Groen betekent: horizontaal boven het doel."
     }
 
     var playerID: String? { room?.world.players.first?.id }
@@ -95,7 +95,9 @@ final class SandboxViewModel: ObservableObject {
     func selectDestination(_ destination: HarborDestination) {
         guard hasCrane, selectedContainer != nil else { return }
         selectedDestination = destination
-        statusMessage = "Bestemming \(destination.title) gekozen; volg de blauwe pijl."
+        statusMessage = crane?.heldContainerID == nil
+            ? "Bestemming \(destination.title) gekozen. Na vergrendelen wijst de pijl daarnaartoe."
+            : "Bestemming \(destination.title) gekozen. Volg de pijl."
     }
 
     func requestHelp(_ kind: HelpRequestKind) {
@@ -215,6 +217,7 @@ struct SandboxWorldView: View {
     private let motionTimer = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
     var body: some View {
+        GeometryReader { geometry in
         ScrollView {
         VStack(spacing: 10) {
             HStack {
@@ -226,7 +229,7 @@ struct SandboxWorldView: View {
             .foregroundStyle(.white)
             .padding(.horizontal)
 
-            Text(model.statusMessage)
+            Text(statusText)
                 .font(.subheadline)
                 .foregroundStyle(.yellow)
                 .multilineTextAlignment(.center)
@@ -234,7 +237,8 @@ struct SandboxWorldView: View {
                 .padding(.horizontal)
 
             HarborScene(world: room.world, route: SandboxRoute.active(in: room.world, containerID: model.selectedContainerID, destination: model.selectedDestination))
-                .frame(maxWidth: 720, minHeight: 180, maxHeight: 230)
+                .frame(maxWidth: 720)
+                .frame(height: min(350, max(220, geometry.size.height * 0.30)))
                 .clipShape(RoundedRectangle(cornerRadius: 16))
                 .padding(.horizontal)
 
@@ -275,9 +279,6 @@ struct SandboxWorldView: View {
                     .font(.subheadline.bold())
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
-                Text("Geel: container · Blauw: bestemming (aanpasbaar)")
-                    .font(.caption)
-                    .foregroundStyle(.white)
                 HStack(spacing: 12) {
                     ForEach(HarborDestination.allCases, id: \.self) { destination in
                         Button(model.selectedDestination == destination ? "Gekozen: \(destination.title)" : destination.title) {
@@ -291,28 +292,8 @@ struct SandboxWorldView: View {
 
             if model.hasCrane, let crane = model.crane {
                 ContainerAttachmentIndicators(isAttached: crane.heldContainerID != nil)
-                let target = crane.heldContainerID == nil
-                    ? model.selectedContainer?.location
-                    : model.selectedDestination.map { SandboxLocation.destination($0) }
-                VStack(spacing: 6) {
-                    Text("Kraan links/rechts: \(crane.positionX, specifier: "%.1f") · Spreader voor/achter: \(crane.positionZ, specifier: "%.1f")")
-                    Text("Hoogte: \(crane.spreaderLevel, specifier: "%.1f")/3")
-                    if let target, let point = target.position {
-                        Text("Doel \(target.title): links/rechts \(point.x, specifier: "%.1f"), voor/achter \(point.z, specifier: "%.1f")")
-                        if let destination = model.selectedDestination, crane.heldContainerID != nil {
-                            Text("Loshoogte: \(SandboxWorldMutation.stackHeight(world: room.world, destination: destination))")
-                        }
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
                 HStack(alignment: .center, spacing: 20) {
-                    VStack(spacing: 4) {
-                        Text("Kraan / spreader").font(.caption).foregroundStyle(.white)
-                        joystick
-                        Text("links/rechts · voor/achter").font(.caption2).foregroundStyle(.white)
-                    }
+                    joystick
                     VStack(spacing: 12) {
                         heightControl("Omhoog", isHeld: $raising)
                         heightControl("Omlaag", isHeld: $lowering)
@@ -323,9 +304,6 @@ struct SandboxWorldView: View {
                         .buttonStyle(.borderedProminent)
                     }
                 }
-                Text("Houd de hoogteknoppen vast. Verplaats horizontaal alleen op hoogte 3.")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.8))
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -357,6 +335,7 @@ struct SandboxWorldView: View {
             }
         }
         .padding(.bottom, 10)
+        }
         }
         .onReceive(motionTimer) { now in
             defer { lastTick = now }
@@ -395,6 +374,29 @@ struct SandboxWorldView: View {
                 .navigationTitle("Behoefte melden")
             }
         }
+    }
+
+    private var statusText: String {
+        guard model.hasCrane, let crane = model.crane,
+              let route = SandboxRoute.active(in: room.world, containerID: model.selectedContainerID, destination: model.selectedDestination),
+              route.isHorizontallyAligned(with: crane) else { return model.statusMessage }
+        let guidance: String
+        switch route.stage {
+        case .collect:
+            guidance = crane.spreaderLevel < 0.05
+                ? "Groen: horizontaal goed, juiste hoogte bereikt."
+                : "Groen: horizontaal goed. Laat de spreader zakken om te vergrendelen."
+        case .deliver:
+            let stackHeight = SandboxWorldMutation.stackHeight(world: room.world, destination: route.destination)
+            if stackHeight >= SandboxWorldMutation.maxSpreaderLevel {
+                guidance = "Bestemming is vol. Kies een andere bestemming."
+            } else if abs(crane.spreaderLevel - Double(stackHeight)) < 0.05 {
+                guidance = "Groen: horizontaal goed, juiste loshoogte bereikt."
+            } else {
+                guidance = "Groen: horizontaal goed. Laat de spreader zakken tot de loshoogte."
+            }
+        }
+        return "\(model.statusMessage)\n\(guidance)"
     }
 
     private var joystick: some View {
@@ -511,7 +513,6 @@ struct HarborScene: View {
                 HarborScene.updateCrane(crane, positionX: Float(cranePosition), positionZ: Float(craneZ), level: level)
             }
 
-            var sourceMarkerPosition: SIMD3<Float>?
             for container in world.containers {
                 let position: SIMD3<Float>
                 switch container.location {
@@ -534,19 +535,22 @@ struct HarborScene: View {
                     entity.name = name
                     worldEntity.addChild(entity)
                 }
-                if container.id == route?.containerID, route?.stage == .collect {
-                    sourceMarkerPosition = position + [0, 0.9, 0]
+            }
+            var markerPosition: SIMD3<Float>?
+            if let route, let point = route.target.position {
+                let height: Float
+                switch route.target {
+                case .source: height = 1.35
+                case .destination(let destination):
+                    height = 1.0 + Float(SandboxWorldMutation.stackHeight(world: world, destination: destination)) * 0.55
+                case .crane: height = 1.0
                 }
+                markerPosition = [Float(point.x), height, Float(point.z)]
             }
-            HarborScene.updateMarker(in: worldEntity, name: "source-marker", position: sourceMarkerPosition, color: .yellow)
-            var destinationMarkerPosition: SIMD3<Float>?
-            if let destination = route?.destination,
-               let point = SandboxLocation.destination(destination).position {
-                let stack = SandboxWorldMutation.stackHeight(world: world, destination: destination)
-                let markerHeight = 1.0 + Float(stack) * 0.55
-                destinationMarkerPosition = [Float(point.x), markerHeight, Float(point.z)]
-            }
-            HarborScene.updateMarker(in: worldEntity, name: "destination-marker", position: destinationMarkerPosition, color: .cyan)
+            let aligned = world.cranes.first.map { crane in
+                route?.isHorizontallyAligned(with: crane) ?? false
+            } ?? false
+            HarborScene.updateMarker(in: worldEntity, position: markerPosition, aligned: aligned)
         }
     }
 
@@ -576,10 +580,18 @@ struct HarborScene: View {
         return board
     }
 
-    static func updateMarker(in world: Entity, name: String, position: SIMD3<Float>?, color: UIColor) {
+    static func updateMarker(in world: Entity, position: SIMD3<Float>?, aligned: Bool) {
+        let name = aligned ? "active-marker-aligned" : "active-marker-waiting"
+        let color: UIColor = aligned ? .systemGreen : .yellow
         let marker: Entity
-        if let existing = world.children.first(where: { $0.name == name }) {
+        if let existing = world.children.first(where: { $0.name.hasPrefix("active-marker-") }) {
             marker = existing
+            if marker.name != name {
+                for case let part as ModelEntity in marker.children {
+                    part.model?.materials = [UnlitMaterial(color: color)]
+                }
+                marker.name = name
+            }
         } else {
             marker = makeMarker(color: color)
             marker.name = name

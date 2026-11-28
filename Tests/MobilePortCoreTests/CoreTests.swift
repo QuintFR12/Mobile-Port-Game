@@ -122,6 +122,55 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertNil(SandboxRoute.active(in: session.roomSnapshot()!.world, containerID: container.id, destination: destination))
     }
 
+    func testActiveArrowSwitchesTargetAndSharesActionAlignment() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        let container = room.world.containers[1]
+        XCTAssertTrue(session.claimCrane(playerID: player))
+
+        var world = session.roomSnapshot()!.world
+        world.cranes[0].positionX = SandboxWorldMutation.alignmentTolerance
+        world.cranes[0].positionZ = -4
+        var route = SandboxRoute.active(in: world, containerID: container.id, destination: .truck)!
+        XCTAssertEqual(route.target, .source(.shortsea))
+        XCTAssertEqual(route.stage, .collect)
+        XCTAssertTrue(route.isHorizontallyAligned(with: world.cranes[0]))
+        session.updateWorld(world)
+        XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: container.id))
+        world.cranes[0].positionX += 0.0001
+        XCTAssertFalse(route.isHorizontallyAligned(with: world.cranes[0]))
+        world.cranes[0].spreaderLevel = 0
+        session.updateWorld(world)
+        XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: container.id))
+        XCTAssertEqual(SandboxRoute.active(in: world, containerID: container.id, destination: .train)?.target, .source(.shortsea))
+        world.cranes[0].positionX = 0
+        session.updateWorld(world)
+        XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: container.id))
+
+        world = session.roomSnapshot()!.world
+        route = SandboxRoute.active(in: world, containerID: container.id, destination: .truck)!
+        XCTAssertEqual(route.stage, .deliver)
+        XCTAssertEqual(route.target, .destination(.truck))
+        XCTAssertFalse(route.isHorizontallyAligned(with: world.cranes[0]))
+        world.cranes[0].positionX = 3
+        world.cranes[0].positionZ = 1.5
+        world.cranes[0].spreaderLevel = 3
+        XCTAssertTrue(route.isHorizontallyAligned(with: world.cranes[0]))
+        session.updateWorld(world)
+        XCTAssertFalse(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .truck))
+        XCTAssertEqual(SandboxRoute.active(in: world, containerID: container.id, destination: .train)?.target, .destination(.train))
+        world.cranes[0].positionZ = 1.5 - SandboxWorldMutation.alignmentTolerance - 0.0001
+        XCTAssertFalse(route.isHorizontallyAligned(with: world.cranes[0]))
+        world.cranes[0].positionZ = 1.5
+        world.cranes[0].spreaderLevel = 0
+        session.updateWorld(world)
+        XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .truck))
+        world = session.roomSnapshot()!.world
+        XCTAssertNil(SandboxRoute.active(in: world, containerID: container.id, destination: .truck))
+        XCTAssertEqual(SandboxRoute.active(in: world, containerID: room.world.containers[0].id, destination: .train)?.target, .source(.barge))
+    }
+
     func testFractionalAlignmentAndSafeLowering() {
         let session = InProcessSandboxSession()
         let room = session.joinOrCreate(playerName: "A")

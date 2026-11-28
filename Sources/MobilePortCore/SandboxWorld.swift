@@ -242,17 +242,27 @@ public struct SandboxRoute: Equatable, Sendable {
     public let source: HarborSource
     public let destination: HarborDestination
     public let stage: Stage
+    public let target: SandboxLocation
+
+    public func isHorizontallyAligned(with crane: SandboxCrane) -> Bool {
+        SandboxWorldMutation.isAligned(crane, with: target)
+    }
 
     public static func active(in world: SandboxWorld, containerID: UUID?, destination: HarborDestination?) -> SandboxRoute? {
         guard let containerID, let destination,
               let container = world.containers.first(where: { $0.id == containerID }) else { return nil }
         let stage: Stage
+        let target: SandboxLocation
         switch container.location {
-        case .source: stage = .collect
-        case .crane where world.cranes.contains(where: { $0.heldContainerID == containerID }): stage = .deliver
+        case .source(let source):
+            stage = .collect
+            target = .source(source)
+        case .crane where world.cranes.contains(where: { $0.heldContainerID == containerID }):
+            stage = .deliver
+            target = .destination(destination)
         default: return nil
         }
-        return SandboxRoute(containerID: containerID, source: container.source, destination: destination, stage: stage)
+        return SandboxRoute(containerID: containerID, source: container.source, destination: destination, stage: stage, target: target)
     }
 }
 

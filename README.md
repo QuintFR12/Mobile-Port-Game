@@ -75,6 +75,8 @@ Geteste onderwerpen: containers en lift/drops, room-capaciteit, matchmaking, hul
 
 Elke druk beweegt een halve eenheid of één hoogteniveau, zonder animatie. Horizontale beweging kan alleen op hoogte 3. Met een container kan zakken alleen boven een bestemming; maximaal drie containers kunnen daar worden gestapeld. De kleuren verwijzen naar het bronschip, niet naar een verplichte bestemming.
 
+De kraan toont groen **CONTAINER BEVESTIGD** wanneer een container vastzit en rood **GEEN CONTAINER** wanneer de grijper leeg is. De empty handler en reachstacker zijn nog niet geïmplementeerd; daar zijn de lampen dus nog niet zichtbaar.
+
 ## MVP-beperkingen
 
 - Multiplayer is alleen in-process en niet over meerdere apparaten/processen.

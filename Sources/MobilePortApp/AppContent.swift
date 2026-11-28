@@ -269,6 +269,7 @@ struct SandboxWorldView: View {
             }
 
             if model.hasCrane, let crane = model.crane {
+                ContainerAttachmentIndicators(isAttached: crane.heldContainerID != nil)
                 let target = crane.heldContainerID == nil
                     ? model.selectedContainer?.location
                     : model.selectedDestination.map { SandboxLocation.destination($0) }
@@ -361,6 +362,30 @@ struct SandboxWorldView: View {
         .frame(width: 82, height: 44)
         .background(.white.opacity(0.10))
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct ContainerAttachmentIndicators: View {
+    let isAttached: Bool
+
+    var body: some View {
+        HStack(spacing: 16) {
+            indicator("CONTAINER BEVESTIGD", color: .green, active: isAttached)
+            indicator("GEEN CONTAINER", color: .red, active: !isAttached)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isAttached ? "Container bevestigd" : "Geen container")
+    }
+
+    private func indicator(_ title: String, color: Color, active: Bool) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(active ? color : .gray.opacity(0.35))
+                .frame(width: 12, height: 12)
+            Text(title)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(active ? .white : .white.opacity(0.45))
+        }
     }
 }
 

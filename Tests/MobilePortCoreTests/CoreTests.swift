@@ -119,14 +119,17 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertTrue(session.claimCrane(playerID: playerID))
 
         let container = room.world.containers[0]
+        XCTAssertNil(session.roomSnapshot()?.world.cranes[0].heldContainerID)
         XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: playerID, containerID: container.id))
         move(session, playerID, .left, 7)
         move(session, playerID, .forward, 6)
         XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: playerID, containerID: container.id))
         move(session, playerID, .down, 3)
         XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: playerID, containerID: container.id))
+        XCTAssertEqual(session.roomSnapshot()?.world.cranes[0].heldContainerID, container.id)
         XCTAssertTrue(session.claimCrane(playerID: playerID))
         XCTAssertFalse(session.lowerContainer(craneID: "kraan-1", playerID: playerID, destination: .truck))
+        XCTAssertEqual(session.roomSnapshot()?.world.cranes[0].heldContainerID, container.id)
         XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: playerID, direction: .right))
         move(session, playerID, .up, 3)
         move(session, playerID, .right, 13)

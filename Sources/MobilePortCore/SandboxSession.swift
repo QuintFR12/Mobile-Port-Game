@@ -102,6 +102,7 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
               let index = room.world.cranes.firstIndex(where: { $0.id == craneID }),
               room.world.cranes[index].ownerPlayerID == playerID,
               !room.world.cranes[index].needsRepair,
+              !room.world.cranes[index].isSpreaderTransitioning,
               x.isFinite, z.isFinite, height.isFinite, seconds.isFinite, seconds > 0 else { return false }
         var crane = room.world.cranes[index]
         let previous = crane
@@ -216,11 +217,34 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
               let index = room.world.cranes.firstIndex(where: { $0.id == craneID }) else { return false }
         let previous = room.world.cranes[index]
         guard previous.ownerPlayerID == playerID, !previous.needsRepair,
+              !previous.isSpreaderTransitioning,
               previous.heldContainerID == nil, previous.spreaderLength != length else { return false }
+        var final = previous
+        final.spreaderLength = length
+        guard collisionObstacle(world: room.world, from: previous, to: final) == nil else { return false }
         var next = previous
-        next.spreaderLength = length
-        guard collisionObstacle(world: room.world, from: previous, to: next) == nil else { return false }
+        next.spreaderTargetLength = length
+        next.spreaderTransitionProgress = 0
         room.world.cranes[index] = next
+        rooms[activeRoomID] = room
+        return true
+    }
+
+    @discardableResult
+    public func advanceSpreaderTransition(craneID: String, playerID: String, seconds: Double) -> Bool {
+        guard seconds.isFinite, seconds > 0,
+              let activeRoomID, var room = rooms[activeRoomID],
+              let index = room.world.cranes.firstIndex(where: { $0.id == craneID }) else { return false }
+        var crane = room.world.cranes[index]
+        guard crane.ownerPlayerID == playerID,
+              let target = crane.spreaderTargetLength else { return false }
+        crane.spreaderTransitionProgress = min(1, crane.spreaderTransitionProgress + min(seconds, 0.1))
+        if crane.spreaderTransitionProgress >= 1 - 0.000001 {
+            crane.spreaderLength = target
+            crane.spreaderTargetLength = nil
+            crane.spreaderTransitionProgress = 0
+        }
+        room.world.cranes[index] = crane
         rooms[activeRoomID] = room
         return true
     }
@@ -232,6 +256,7 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
               !crane.needsRepair,
               crane.phase == .selected,
               crane.heldContainerID == nil,
+              !crane.isSpreaderTransitioning,
               var container = room.world.containers.first(where: { $0.id == containerID }),
               case .source = container.location,
               crane.spreaderLength == container.length,

@@ -95,17 +95,25 @@ final class SandboxViewModel: ObservableObject {
         statusMessage = "Kraan gerepareerd. Laat de bediening los voor je verdergaat."
     }
 
-    func toggleSpreaderLength() {
-        guard let playerID, let crane else { return }
+    @discardableResult
+    func toggleSpreaderLength() -> Bool {
+        guard let playerID, let crane else { return false }
         let length: ContainerLength = crane.spreaderLength == .twentyFeet ? .fortyFeet : .twentyFeet
         guard session.setSpreaderLength(craneID: crane.id, playerID: playerID, length: length) else {
             statusMessage = crane.heldContainerID != nil
                 ? "Ontgrendel de container voordat je de spreaderlengte verandert."
                 : "Spreader niet versteld. Repareer de kraan of maak ruimte rond de spreader."
-            return
+            return false
         }
         refresh()
-        statusMessage = "Spreader ingesteld op \(length.title)."
+        statusMessage = "Spreader schuift uit naar \(length.title)."
+        return true
+    }
+
+    func advanceSpreaderTransition(seconds: Double) {
+        guard let playerID, let crane,
+              session.advanceSpreaderTransition(craneID: crane.id, playerID: playerID, seconds: seconds) else { return }
+        refresh()
     }
 
     func lift() {
@@ -155,7 +163,7 @@ final class SandboxViewModel: ObservableObject {
                 statusMessage = "Bestemming is vol. Kies een andere bestemming."
             } else if let destination = selectedDestination, let world = room?.world, let container = selectedContainer,
                       !SandboxWorldMutation.canSupport(container: container, world: world, destination: destination) {
-                statusMessage = "Een 40ft-container kan niet op een 20ft-container. Kies een andere bestemming."
+                statusMessage = "De bovenste container moet hetzelfde formaat hebben. Kies een andere bestemming."
             } else {
                 statusMessage = "Zet de container boven de gekozen bestemming en zak tot de loshoogte."
             }
@@ -241,10 +249,40 @@ struct LobbyView: View {
     }
 }
 
+enum HarborCameraMode: String, CaseIterable, Identifiable {
+    case overview
+    case topDown
+    case spreader
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .overview: "Schuin overzicht"
+        case .topDown: "Bovenaanzicht"
+        case .spreader: "Spreaderbeeld"
+        }
+    }
+    var shortTitle: String {
+        switch self {
+        case .overview: "Schuin"
+        case .topDown: "Boven"
+        case .spreader: "Spreader"
+        }
+    }
+    var symbolName: String {
+        switch self {
+        case .overview: "view.3d"
+        case .topDown: "square.grid.3x3"
+        case .spreader: "camera.macro"
+        }
+    }
+}
+
 struct SandboxWorldView: View {
     @ObservedObject var model: SandboxViewModel
     let room: SandboxRoom
     @State private var showHelp = false
+    @State private var cameraMode = HarborCameraMode.overview
     @Environment(\.scenePhase) private var scenePhase
     @State private var input = CraneTouchInput()
     @State private var resetInput = 0
@@ -266,6 +304,10 @@ struct SandboxWorldView: View {
             defer { lastTick = now }
             guard scenePhase == .active, !showHelp, model.hasCrane, model.crane?.needsRepair == false,
                   let previous = lastTick else { return }
+            if model.crane?.isSpreaderTransitioning == true {
+                model.advanceSpreaderTransition(seconds: min(now.timeIntervalSince(previous), 0.1))
+                return
+            }
             if requiresRelease {
                 if !input.active { requiresRelease = false }
                 return
@@ -318,6 +360,7 @@ struct SandboxWorldView: View {
             VStack(spacing: 6) {
                 HStack {
                     roomHeader
+                    cameraMenu
                     Button("Vraag hulp") { showHelp = true }
                         .buttonStyle(.bordered)
                 }
@@ -433,6 +476,7 @@ struct SandboxWorldView: View {
         ScrollView {
             VStack(spacing: 14) {
                 roomHeader
+                cameraMenu
                 harborScene.frame(height: portraitSceneHeight(size))
                 gameControls(availableWidth: size.width - 32)
                 dashboardAndHelp
@@ -460,13 +504,45 @@ struct SandboxWorldView: View {
     }
 
     private var harborScene: some View {
-        HarborScene(
+        let route = SandboxRoute.active(in: room.world, containerID: model.selectedContainerID, destination: model.selectedDestination)
+        return HarborScene(
             world: room.world,
-            route: SandboxRoute.active(in: room.world, containerID: model.selectedContainerID, destination: model.selectedDestination)
+            route: route,
+            cameraMode: cameraMode
         )
         .frame(maxWidth: .infinity)
         .accessibilityLabel(routeAccessibility)
         .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(alignment: cameraInsetAlignment(route: route)) {
+            if model.hasCrane {
+                HarborScene(
+                    world: room.world,
+                    route: route,
+                    cameraMode: cameraMode == .spreader ? .overview : .spreader
+                )
+                .frame(
+                    width: UIDevice.current.userInterfaceIdiom == .pad ? 190 : 128,
+                    height: UIDevice.current.userInterfaceIdiom == .pad ? 132 : 100
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(alignment: .topLeading) {
+                    Text(cameraMode == .spreader ? "Haven" : "Spreader")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.75), in: Capsule())
+                        .padding(5)
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(.white.opacity(0.8), lineWidth: 1)
+                }
+                .accessibilityLabel(cameraMode == .spreader ? "Klein havenoverzicht met de doelpijl" : "Klein spreaderbeeld met grijperhoeken en ruimte eronder")
+                .allowsHitTesting(false)
+                .padding(8)
+            }
+        }
         .overlay(alignment: .top) {
             if let feedback {
                 Text(feedback)
@@ -482,6 +558,27 @@ struct SandboxWorldView: View {
             }
         }
         .padding(.horizontal, 4)
+    }
+
+    private func cameraInsetAlignment(route: SandboxRoute?) -> Alignment {
+        guard let point = route?.target.position else { return .topTrailing }
+        return Alignment(horizontal: point.x < 0 ? .trailing : .leading,
+                         vertical: point.z < 0 ? .bottom : .top)
+    }
+
+    private var cameraMenu: some View {
+        Menu {
+            Picker("Camerastand", selection: $cameraMode) {
+                ForEach(HarborCameraMode.allCases) { mode in
+                    Label(mode.title, systemImage: mode.symbolName).tag(mode)
+                }
+            }
+        } label: {
+            Label(cameraMode.shortTitle, systemImage: "viewfinder")
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("Camerastand: \(cameraMode.title)")
+        .accessibilityHint("Kies schuin overzicht, bovenaanzicht of een volledig spreaderbeeld.")
     }
 
     @ViewBuilder
@@ -596,7 +693,7 @@ struct SandboxWorldView: View {
             Button(crane.heldContainerID == nil ? "Vergrendel container" : "Ontgrendel container") {
                 if crane.heldContainerID == nil { model.lift() } else { model.lower() }
             }
-            .disabled(model.selectedContainer == nil || crane.needsRepair)
+            .disabled(model.selectedContainer == nil || crane.needsRepair || crane.isSpreaderTransitioning)
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
         }
@@ -604,13 +701,26 @@ struct SandboxWorldView: View {
     }
 
     private func spreaderLengthButton(crane: SandboxCrane) -> some View {
-        Button(crane.spreaderLength == .twentyFeet ? "Spreader: 20ft → 40ft" : "Spreader: 40ft → 20ft") {
-            model.toggleSpreaderLength()
+        Button(spreaderButtonTitle(crane)) {
+        if model.toggleSpreaderLength() {
+            requiresRelease = true
+            resetInput += 1
+            lastTick = nil
+        }
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
-        .disabled(crane.heldContainerID != nil || crane.needsRepair)
-        .accessibilityLabel("Spreader \(crane.spreaderLength.title). \(crane.spreaderLength == .twentyFeet ? "Uitschuiven naar 40ft" : "Inschuiven naar 20ft")")
+        .disabled(crane.heldContainerID != nil || crane.needsRepair || crane.isSpreaderTransitioning)
+        .accessibilityLabel(crane.isSpreaderTransitioning
+            ? "Spreader wordt ingesteld op \(crane.spreaderTargetLength?.title ?? crane.spreaderLength.title)"
+            : "Spreader \(crane.spreaderLength.title). \(crane.spreaderLength == .twentyFeet ? "Uitschuiven naar 40ft" : "Inschuiven naar 20ft")")
+    }
+
+    private func spreaderButtonTitle(_ crane: SandboxCrane) -> String {
+        if crane.isSpreaderTransitioning {
+            return "Spreader: \(Int((crane.visibleSpreaderLength * 20).rounded()))ft…"
+        }
+        return crane.spreaderLength == .twentyFeet ? "Spreader: 20ft → 40ft" : "Spreader: 40ft → 20ft"
     }
 
     private var dashboardAndHelp: some View {
@@ -859,6 +969,7 @@ struct ContainerAttachmentIndicators: View {
 struct HarborScene: View {
     let world: SandboxWorld
     let route: SandboxRoute?
+    let cameraMode: HarborCameraMode
 
     var body: some View {
         GeometryReader { geometry in
@@ -867,7 +978,7 @@ struct HarborScene: View {
             worldEntity.name = "sandbox-world"
             let camera = PerspectiveCamera()
             camera.name = "harbor-camera"
-            HarborScene.updateCamera(camera, viewport: geometry.size)
+            HarborScene.updateCamera(camera, viewport: geometry.size, mode: cameraMode, crane: world.cranes.first)
             worldEntity.addChild(camera)
 
             let asphalt = HarborScene.makeBox([12, 0.12, 7], [0, -0.06, 0], .init(red: 0.18, green: 0.19, blue: 0.20, alpha: 1))
@@ -892,20 +1003,20 @@ struct HarborScene: View {
             let cranePosition = world.cranes.first?.positionX ?? 0
             let craneZ = world.cranes.first?.positionZ ?? -1
             let level = world.cranes.first?.spreaderLevel ?? 3
-            let length = world.cranes.first?.spreaderLength ?? .twentyFeet
+            let length = world.cranes.first?.visibleSpreaderLength ?? 1
             worldEntity.addChild(HarborScene.makeCrane(positionX: Float(cranePosition), positionZ: Float(craneZ), level: level, length: length))
             content.add(worldEntity)
         } update: { content in
             guard let worldEntity = content.entities.first(where: { $0.name == "sandbox-world" }) else { return }
             if let camera = worldEntity.children.first(where: { $0.name == "harbor-camera" }) as? PerspectiveCamera {
-                HarborScene.updateCamera(camera, viewport: geometry.size)
+                HarborScene.updateCamera(camera, viewport: geometry.size, mode: cameraMode, crane: world.cranes.first)
             }
             let cranePosition = world.cranes.first?.positionX ?? 0
             let craneZ = world.cranes.first?.positionZ ?? -1
             let level = world.cranes.first?.spreaderLevel ?? 3
             if let crane = worldEntity.children.first(where: { $0.name == "live-crane" }) {
                 HarborScene.updateCrane(crane, positionX: Float(cranePosition), positionZ: Float(craneZ), level: level,
-                                        length: world.cranes.first?.spreaderLength ?? .twentyFeet)
+                                        length: world.cranes.first?.visibleSpreaderLength ?? 1)
             }
 
             for container in world.containers {
@@ -950,13 +1061,33 @@ struct HarborScene: View {
         }
     }
 
-    static func updateCamera(_ camera: PerspectiveCamera, viewport: CGSize) {
+    static func updateCamera(_ camera: PerspectiveCamera, viewport: CGSize, mode: HarborCameraMode, crane: SandboxCrane?) {
         let aspect = Float(max(1, viewport.width) / max(1, viewport.height))
         let distance = max(12, 12 / max(0.5, aspect))
-        let target = SIMD3<Float>(0, 0.8, -1.6)
-        let direction = simd_normalize(SIMD3<Float>(4.5, 10, 11))
         camera.camera.fieldOfViewInDegrees = 55
-        camera.look(at: target, from: target + direction * distance, relativeTo: nil)
+        switch mode {
+        case .overview:
+            let target = SIMD3<Float>(0, 0.8, -1.6)
+            let direction = simd_normalize(SIMD3<Float>(4.5, 10, 11))
+            camera.look(at: target, from: target + direction * distance, relativeTo: nil)
+        case .topDown:
+            let target = SIMD3<Float>(0, 0.7, -0.7)
+            camera.look(
+                at: target,
+                from: target + SIMD3<Float>(0, distance, 0),
+                upVector: SIMD3<Float>(0, 0, -1),
+                relativeTo: nil
+            )
+        case .spreader:
+            let crane = crane ?? SandboxCrane(id: "kraan-1")
+            let target = SIMD3<Float>(
+                Float(crane.positionX),
+                Float(HarborGeometry.containerBaseY + crane.spreaderLevel * HarborGeometry.levelHeight + 0.18),
+                Float(crane.positionZ)
+            )
+            let offset = SIMD3<Float>(3.0, 2.4, 3.8)
+            camera.look(at: target, from: target + offset, relativeTo: nil)
+        }
     }
 
     static func makeBox(_ size: SIMD3<Float>, _ position: SIMD3<Float>, _ color: UIColor) -> ModelEntity {
@@ -1015,7 +1146,7 @@ struct HarborScene: View {
         return marker
     }
 
-    static func makeCrane(positionX: Float, positionZ: Float, level: Double, length: ContainerLength) -> Entity {
+    static func makeCrane(positionX: Float, positionZ: Float, level: Double, length: Double) -> Entity {
         let crane = Entity()
         crane.name = "live-crane"
         crane.position = [positionX, 0, 0]
@@ -1132,7 +1263,7 @@ struct HarborScene: View {
         return beam
     }
 
-    static func updateCrane(_ crane: Entity, positionX: Float, positionZ: Float, level: Double, length: ContainerLength) {
+    static func updateCrane(_ crane: Entity, positionX: Float, positionZ: Float, level: Double, length: Double) {
         crane.position.x = positionX
         let spreaderY = Float(HarborGeometry.containerBaseY + level * HarborGeometry.levelHeight + 0.315)
         let cableLength = 2.8 - spreaderY
@@ -1145,8 +1276,8 @@ struct HarborScene: View {
         }
         if let spreader = crane.children.first(where: { $0.name == "spreader" }) {
             spreader.position = [0, spreaderY, positionZ]
-            spreader.children.first(where: { $0.name == "spreader-body" })?.scale.x = Float(length.worldLength)
-            let endX = Float(length.worldLength / 2 - 0.07)
+            spreader.children.first(where: { $0.name == "spreader-body" })?.scale.x = Float(length)
+            let endX = Float(length / 2 - 0.07)
             spreader.children.first(where: { $0.name == "spreader-left-lock" })?.position.x = -endX
             spreader.children.first(where: { $0.name == "spreader-right-lock" })?.position.x = endX
         }

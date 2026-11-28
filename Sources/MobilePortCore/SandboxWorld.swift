@@ -17,11 +17,13 @@ public enum HarborSource: String, Codable, Sendable, CaseIterable {
 public enum HarborDestination: String, Codable, Sendable, CaseIterable {
     case train
     case truck
+    case backreach
 
     public var title: String {
         switch self {
         case .train: return "Treinwagon"
         case .truck: return "Vrachtwagen"
+        case .backreach: return "Backreach"
         }
     }
 }
@@ -48,7 +50,11 @@ public enum SandboxLocation: Hashable, Codable, Sendable {
             case .deepsea: return (3.5, -4)
             }
         case .destination(let destination):
-            return (destination == .train ? -3 : 3, 1.5)
+            switch destination {
+            case .train: return (-3, 1.5)
+            case .truck: return (3, 1.5)
+            case .backreach: return (0, 1.5)
+            }
         case .crane:
             return nil
         }
@@ -79,18 +85,24 @@ public enum ContainerLength: Int, Codable, CaseIterable, Sendable {
 public struct SandboxContainer: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
     public let source: HarborSource
+    public let sourceSlot: Int
     public var location: SandboxLocation
     public var loadingStatus: String
     public var destinationLevel: Int?
     public let length: ContainerLength
 
-    public init(id: UUID = UUID(), source: HarborSource, location: SandboxLocation, length: ContainerLength = .twentyFeet) {
+    public init(id: UUID = UUID(), source: HarborSource, location: SandboxLocation, length: ContainerLength = .twentyFeet, sourceSlot: Int = 0) {
         self.id = id
         self.source = source
+        self.sourceSlot = sourceSlot
         self.location = location
         self.loadingStatus = "Beschikbaar"
         self.destinationLevel = nil
         self.length = length
+    }
+
+    public var sourcePosition: (x: Double, z: Double) {
+        HarborGeometry.sourcePosition(source, slot: sourceSlot)
     }
 }
 
@@ -170,10 +182,30 @@ public enum HarborGeometry {
     public static let containerBaseY = 0.505
     public static let levelHeight = 0.55
 
+    public static func sourcePosition(_ source: HarborSource, slot: Int) -> (x: Double, z: Double) {
+        switch source {
+        case .barge: return (-3.5, -4)
+        case .shortsea: return (0, -4)
+        case .deepsea: return (3.5, -4 + Double(max(0, slot)) * 0.75)
+        }
+    }
+
     public static func containerBox(_ container: SandboxContainer) -> HarborBox? {
-        guard let point = container.location.position else { return nil }
+        let point: (x: Double, z: Double)
+        let level: Int
+        switch container.location {
+        case .source:
+            point = container.sourcePosition
+            level = 0
+        case .destination(let destination):
+            guard let destinationPoint = SandboxLocation.destination(destination).position else { return nil }
+            point = destinationPoint
+            level = container.destinationLevel ?? 0
+        case .crane:
+            return nil
+        }
         return HarborBox(
-            center: [point.x, containerBaseY + Double(container.destinationLevel ?? 0) * levelHeight, point.z],
+            center: [point.x, containerBaseY + Double(level) * levelHeight, point.z],
             size: containerSize(container.length)
         )
     }
@@ -290,11 +322,34 @@ public struct HarborUpgradeDecision: Identifiable, Codable, Equatable, Sendable 
     }
 }
 
+public struct SandboxUnloadPlan: Codable, Equatable, Sendable {
+    public let ship: HarborSource
+    public let containerIDs: [UUID]
+    public private(set) var unloadedContainerIDs: Set<UUID>
+
+    public init(ship: HarborSource, containerIDs: [UUID], unloadedContainerIDs: Set<UUID> = []) {
+        self.ship = ship
+        self.containerIDs = containerIDs
+        self.unloadedContainerIDs = unloadedContainerIDs
+    }
+
+    public var completedCount: Int { unloadedContainerIDs.intersection(containerIDs).count }
+    public var isComplete: Bool { completedCount == containerIDs.count }
+
+    @discardableResult
+    public mutating func markUnloaded(_ containerID: UUID) -> Bool {
+        guard containerIDs.contains(containerID) else { return false }
+        unloadedContainerIDs.insert(containerID)
+        return true
+    }
+}
+
 public struct SandboxWorld: Codable, Equatable, Sendable {
     public var players: [SandboxPlayer]
     public var cranes: [SandboxCrane]
     public var containers: [SandboxContainer]
     public var deliveredCount: Int
+    public var unloadPlan: SandboxUnloadPlan
     public var helpRequests: [HelpRequest]
     public var metrics: HarborMetrics
     public var contracts: [SharedContract]
@@ -303,15 +358,17 @@ public struct SandboxWorld: Codable, Equatable, Sendable {
     public init() {
         players = []
         cranes = [SandboxCrane(id: "kraan-1", positionX: 0)]
-        containers = [
-            SandboxContainer(source: .barge, location: .source(.barge)),
-            SandboxContainer(source: .shortsea, location: .source(.shortsea)),
-            SandboxContainer(source: .deepsea, location: .source(.deepsea), length: .fortyFeet)
-        ]
+        let bargeContainer = SandboxContainer(source: .barge, location: .source(.barge))
+        let shortseaContainer = SandboxContainer(source: .shortsea, location: .source(.shortsea))
+        let deepseaFortyFoot = SandboxContainer(source: .deepsea, location: .source(.deepsea), length: .fortyFeet)
+        let deepseaTwentyFoot = SandboxContainer(source: .deepsea, location: .source(.deepsea), sourceSlot: 1)
+        let deepseaRemainingCargo = SandboxContainer(source: .deepsea, location: .source(.deepsea), sourceSlot: 2)
+        containers = [bargeContainer, shortseaContainer, deepseaFortyFoot, deepseaTwentyFoot, deepseaRemainingCargo]
         deliveredCount = 0
+        unloadPlan = SandboxUnloadPlan(ship: .deepsea, containerIDs: [deepseaFortyFoot.id, deepseaTwentyFoot.id])
         helpRequests = []
         metrics = HarborMetrics()
-        contracts = [SharedContract(title: "Los 3 containers", target: 3)]
+        contracts = [SharedContract(title: "Losplan Deepsea", target: 2)]
         upgradeDecisions = [
             HarborUpgradeDecision(title: "Efficienter kraanlicht"),
             HarborUpgradeDecision(title: "Snellere treinzone")
@@ -327,13 +384,19 @@ public struct SandboxRoute: Equatable, Sendable {
     public let stage: Stage
     public let target: SandboxLocation
     public let containerLength: ContainerLength
+    public let sourceSlot: Int
 
     public func isHorizontallyAligned(with crane: SandboxCrane) -> Bool {
-        SandboxWorldMutation.isAligned(crane, with: target)
+        guard let point = targetPosition else { return false }
+        return SandboxWorldMutation.isAligned(crane, x: point.x, z: point.z)
     }
 
     public func matchesSpreader(_ crane: SandboxCrane) -> Bool {
         crane.spreaderLength == containerLength
+    }
+
+    public var targetPosition: (x: Double, z: Double)? {
+        stage == .collect ? HarborGeometry.sourcePosition(source, slot: sourceSlot) : target.position
     }
 
     public static func active(in world: SandboxWorld, containerID: UUID?, destination: HarborDestination?) -> SandboxRoute? {
@@ -350,7 +413,7 @@ public struct SandboxRoute: Equatable, Sendable {
             target = .destination(destination)
         default: return nil
         }
-        return SandboxRoute(containerID: containerID, source: container.source, destination: destination, stage: stage, target: target, containerLength: container.length)
+        return SandboxRoute(containerID: containerID, source: container.source, destination: destination, stage: stage, target: target, containerLength: container.length, sourceSlot: container.sourceSlot)
     }
 }
 
@@ -370,8 +433,12 @@ public struct SandboxWorldMutation {
 
     public static func isAligned(_ crane: SandboxCrane, with location: SandboxLocation) -> Bool {
         guard let point = location.position else { return false }
-        return abs(crane.positionX - point.x) <= alignmentTolerance
-            && abs(crane.positionZ - point.z) <= alignmentTolerance
+        return isAligned(crane, x: point.x, z: point.z)
+    }
+
+    public static func isAligned(_ crane: SandboxCrane, x: Double, z: Double) -> Bool {
+        abs(crane.positionX - x) <= alignmentTolerance
+            && abs(crane.positionZ - z) <= alignmentTolerance
     }
 
     public static func suggestedDestination(for source: HarborSource) -> HarborDestination {

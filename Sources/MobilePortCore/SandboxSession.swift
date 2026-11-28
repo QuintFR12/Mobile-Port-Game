@@ -260,7 +260,7 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
               var container = room.world.containers.first(where: { $0.id == containerID }),
               case .source = container.location,
               crane.spreaderLength == container.length,
-              SandboxWorldMutation.isAligned(crane, with: container.location),
+              SandboxWorldMutation.isAligned(crane, x: container.sourcePosition.x, z: container.sourcePosition.z),
               crane.spreaderLevel < 0.05 else { return false }
         crane.phase = .lifting
         crane.heldContainerID = containerID
@@ -309,14 +309,17 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         container.loadingStatus = "Gelost"
         container.destinationLevel = SandboxWorldMutation.stackHeight(world: room.world, destination: destination)
         room.world.deliveredCount += 1
+        let completedPlanContainer = room.world.unloadPlan.markUnloaded(containerID)
         room.world.metrics.throughput += 1
         room.world.metrics.energyUsed += 2
         room.world.metrics.harborReward += 100
-        for index in room.world.contracts.indices {
-            room.world.contracts[index].progress = min(
-                room.world.contracts[index].target,
-                room.world.contracts[index].progress + 1
-            )
+        if completedPlanContainer {
+            for index in room.world.contracts.indices {
+                room.world.contracts[index].progress = min(
+                    room.world.contracts[index].target,
+                    room.world.contracts[index].progress + 1
+                )
+            }
         }
         if let craneIndex = room.world.cranes.firstIndex(where: { $0.id == craneID }) {
             room.world.cranes[craneIndex] = crane

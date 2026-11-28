@@ -55,8 +55,8 @@ final class SandboxViewModel: ObservableObject {
             return
         }
         refresh()
-        chooseNextContainer()
-        statusMessage = "Volg de pijl. Groen betekent: horizontaal boven het doel met passend spreaderformaat."
+        clearContainerSelection()
+        statusMessage = "Kies een container uit het losplan; jij bepaalt de volgorde."
     }
 
     var playerID: String? { room?.world.players.first?.id }
@@ -65,9 +65,35 @@ final class SandboxViewModel: ObservableObject {
     var selectedContainer: SandboxContainer? {
         room?.world.containers.first(where: { $0.id == selectedContainerID })
     }
+    var remainingPlanContainers: [SandboxContainer] {
+        guard let room else { return [] }
+        return room.world.unloadPlan.containerIDs
+            .filter { !room.world.unloadPlan.unloadedContainerIDs.contains($0) }
+            .compactMap { id in
+                room.world.containers.first(where: { $0.id == id })
+            }
+            .filter {
+                if case .source = $0.location { return true }
+                return false
+            }
+    }
+
+    var unloadPlanProgressText: String {
+        guard let plan = room?.world.unloadPlan else { return "Losplan" }
+        return plan.isComplete
+            ? "Losplan klaar · \(plan.completedCount)/\(plan.containerIDs.count)"
+            : "Losplan \(plan.ship.title) · \(plan.completedCount)/\(plan.containerIDs.count)"
+    }
+
+    var unloadPlanCompactProgress: String {
+        guard let plan = room?.world.unloadPlan else { return "0/0" }
+        return "\(plan.completedCount)/\(plan.containerIDs.count)"
+    }
 
     func selectContainer(_ container: SandboxContainer) {
-        guard hasCrane, crane?.heldContainerID == nil, case .source = container.location else { return }
+        guard hasCrane, crane?.heldContainerID == nil,
+              remainingPlanContainers.contains(where: { $0.id == container.id }),
+              case .source = container.location else { return }
         selectedContainerID = container.id
         selectedDestination = SandboxWorldMutation.suggestedDestination(for: container.source)
         statusMessage = "Route voorgesteld. Je kunt ook een andere bestemming kiezen."
@@ -163,26 +189,22 @@ final class SandboxViewModel: ObservableObject {
                 statusMessage = "Bestemming is vol. Kies een andere bestemming."
             } else if let destination = selectedDestination, let world = room?.world, let container = selectedContainer,
                       !SandboxWorldMutation.canSupport(container: container, world: world, destination: destination) {
-                statusMessage = "De bovenste container moet hetzelfde formaat hebben. Kies een andere bestemming."
+                statusMessage = "Een 40ft-container kan niet op een 20ft-container. Kies een andere bestemming."
             } else {
                 statusMessage = "Zet de container boven de gekozen bestemming en zak tot de loshoogte."
             }
             return
         }
         refresh()
-        chooseNextContainer()
-        statusMessage = selectedContainerID == nil
-            ? "Container gelost op \(destination.title). Alle containers zijn gelost."
-            : "Container gelost op \(destination.title). De volgende route staat klaar."
+        clearContainerSelection()
+        statusMessage = room?.world.unloadPlan.isComplete == true
+            ? "Losplan voltooid. De overige containers blijven aan boord."
+            : "Container gelost op \(destination.title). Kies zelf de volgende container."
     }
 
-    private func chooseNextContainer() {
-        let next = room?.world.containers.filter {
-            if case .source = $0.location { return true }
-            return false
-        }.max { $0.length.rawValue < $1.length.rawValue }
-        selectedContainerID = next?.id
-        selectedDestination = next.map { SandboxWorldMutation.suggestedDestination(for: $0.source) }
+    private func clearContainerSelection() {
+        selectedContainerID = nil
+        selectedDestination = nil
     }
 }
 
@@ -399,23 +421,20 @@ struct SandboxWorldView: View {
     @ViewBuilder
     private var ipadAssignmentChoices: some View {
         if let container = model.selectedContainer, let destination = model.selectedDestination {
-            Text("\(container.source.title) \(container.length.title) → \(destination.title)")
+            Text("\(container.source.title) vak \(container.sourceSlot + 1) \(container.length.title) → \(destination.title)")
                 .font(.headline)
                 .foregroundStyle(.white)
         } else {
-            Text("Alle containers zijn gelost.").foregroundStyle(.white)
+            Text(model.unloadPlanProgressText).foregroundStyle(.white)
         }
         Menu {
-            ForEach(room.world.containers.filter {
-                if case .source = $0.location { return true }
-                return false
-            }) { container in
-                Button("Container: \(container.source.title) \(container.length.title)") { model.selectContainer(container) }
+            ForEach(model.remainingPlanContainers) { container in
+                Button("Container: vak \(container.sourceSlot + 1), \(container.length.title)") { model.selectContainer(container) }
             }
         } label: {
             Label("Container kiezen", systemImage: "shippingbox")
         }
-        .disabled(model.crane?.heldContainerID != nil || model.selectedContainer == nil)
+        .disabled(model.crane?.heldContainerID != nil || model.remainingPlanContainers.isEmpty)
         .buttonStyle(.bordered)
 
         Menu {
@@ -495,7 +514,8 @@ struct SandboxWorldView: View {
             Label(room.id, systemImage: "person.3.fill")
             Spacer()
             Label("\(room.world.players.count)/\(room.capacity)", systemImage: "person.fill")
-            Label("\(room.world.deliveredCount)", systemImage: "shippingbox.fill")
+            Label(model.unloadPlanCompactProgress, systemImage: "shippingbox.fill")
+                .accessibilityLabel("Voortgang: \(model.unloadPlanProgressText)")
         }
         .foregroundStyle(.white)
         .font(.headline)
@@ -561,7 +581,7 @@ struct SandboxWorldView: View {
     }
 
     private func cameraInsetAlignment(route: SandboxRoute?) -> Alignment {
-        guard let point = route?.target.position else { return .topTrailing }
+        guard let point = route?.targetPosition else { return .topTrailing }
         return Alignment(horizontal: point.x < 0 ? .trailing : .leading,
                          vertical: point.z < 0 ? .bottom : .top)
     }
@@ -608,34 +628,32 @@ struct SandboxWorldView: View {
 
     private var sourceSelection: some View {
         VStack(spacing: 8) {
-            Text("Kies een container bij een schip")
+            Text(model.unloadPlanProgressText)
                 .font(.headline)
                 .foregroundStyle(.white)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(room.world.containers.filter {
-                        if case .source = $0.location { return true }
-                        return false
-                    }) { container in
-                        Button(model.selectedContainerID == container.id
-                               ? "Gekozen: \(container.source.title) \(container.length.title)"
-                               : "Container: \(container.source.title) \(container.length.title)") {
-                            model.selectContainer(container)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                        .tint(model.selectedContainerID == container.id ? .yellow : .cyan)
-                    }
-                }
-                .padding(.horizontal, 4)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            if model.selectedContainer == nil && !room.world.containers.contains(where: {
-                if case .source = $0.location { return true }
-                return false
-            }) {
-                Text("Alle containers zijn gelost.")
+            if model.remainingPlanContainers.isEmpty {
+                Text("Overige containers blijven aan boord.")
                     .foregroundStyle(.white)
+            } else {
+                Text("Kies zelf de volgorde van de te lossen containers")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.8))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(model.remainingPlanContainers) { container in
+                            Button(model.selectedContainerID == container.id
+                                   ? "Gekozen: vak \(container.sourceSlot + 1) \(container.length.title)"
+                                   : "Vak \(container.sourceSlot + 1) · \(container.length.title)") {
+                                model.selectContainer(container)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+                            .tint(model.selectedContainerID == container.id ? .yellow : .cyan)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity)
@@ -647,18 +665,29 @@ struct SandboxWorldView: View {
                 .font(.headline)
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
-            HStack(spacing: 12) {
-                ForEach(HarborDestination.allCases, id: \.self) { option in
-                    Button(model.selectedDestination == option ? "Gekozen: \(option.title)" : option.title) {
-                        model.selectDestination(option)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                    .tint(model.selectedDestination == option ? .yellow : .cyan)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    destinationButtons
+                }
+                VStack(spacing: 8) {
+                    destinationButtons
                 }
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var destinationButtons: some View {
+        ForEach(HarborDestination.allCases, id: \.self) { option in
+            Button(option.title) {
+                model.selectDestination(option)
+            }
+            .accessibilityLabel(model.selectedDestination == option ? "Gekozen: \(option.title)" : option.title)
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .tint(model.selectedDestination == option ? .yellow : .cyan)
+        }
     }
 
     private func craneStatusAndControls(crane: SandboxCrane, availableWidth: CGFloat) -> some View {
@@ -983,16 +1012,24 @@ struct HarborScene: View {
 
             let asphalt = HarborScene.makeBox([12, 0.12, 7], [0, -0.06, 0], .init(red: 0.18, green: 0.19, blue: 0.20, alpha: 1))
             worldEntity.addChild(asphalt)
-            worldEntity.addChild(HarborScene.makeBox([12, 0.08, 2.8], [0, -0.02, -4.8], .init(red: 0.12, green: 0.34, blue: 0.43, alpha: 1)))
+            worldEntity.addChild(HarborScene.makeBox([12, 0.08, 4.0], [0, -0.02, -4.2], .init(red: 0.12, green: 0.34, blue: 0.43, alpha: 1)))
             worldEntity.addChild(HarborScene.makeBox([12, 0.35, 0.35], [0, 0.12, -3.35], .init(red: 0.46, green: 0.48, blue: 0.48, alpha: 1)))
 
             for (index, source) in HarborSource.allCases.enumerated() {
                 let x = Float(index) * 3.5 - 3.5
-                worldEntity.addChild(HarborScene.makeBox([2.4, 0.22, 0.7], [x, 0.12, -4], HarborScene.sourceColor(source)))
+                let centerZ: Float = source == .deepsea ? -3.25 : -4
+                let depth: Float = source == .deepsea ? 2.3 : 0.7
+                worldEntity.addChild(HarborScene.makeBox([2.4, 0.22, depth], [x, 0.12, centerZ], HarborScene.sourceColor(source)))
             }
 
-            worldEntity.addChild(HarborScene.makeBox([2.2, 0.23, 1.4], [-3, 0.115, 1.5], HarborScene.destinationColor(.train)))
-            worldEntity.addChild(HarborScene.makeBox([2.2, 0.23, 1.4], [3, 0.115, 1.5], HarborScene.destinationColor(.truck)))
+            for destination in HarborDestination.allCases {
+                guard let point = SandboxLocation.destination(destination).position else { continue }
+                worldEntity.addChild(HarborScene.makeBox(
+                    [2.2, 0.23, 1.4],
+                    [Float(point.x), 0.115, Float(point.z)],
+                    HarborScene.destinationColor(destination)
+                ))
+            }
             let cab = HarborGeometry.truckCab
             worldEntity.addChild(HarborScene.makeBox(
                 SIMD3<Float>(cab.size), SIMD3<Float>(cab.center),
@@ -1023,7 +1060,7 @@ struct HarborScene: View {
                 let position: SIMD3<Float>
                 switch container.location {
                 case .source:
-                    guard let point = container.location.position else { continue }
+                    let point = container.sourcePosition
                     position = [Float(point.x), Float(HarborGeometry.containerBaseY), Float(point.z)]
                 case .crane:
                     position = [Float(cranePosition), Float(HarborGeometry.containerBaseY + level * HarborGeometry.levelHeight), Float(craneZ)]
@@ -1043,7 +1080,7 @@ struct HarborScene: View {
                 }
             }
             var markerPosition: SIMD3<Float>?
-            if let route, let point = route.target.position {
+            if let route, let point = route.targetPosition {
                 let height: Float
                 switch route.target {
                 case .source: height = Float(HarborGeometry.containerBaseY + 0.9)
@@ -1303,6 +1340,7 @@ struct HarborScene: View {
         switch destination {
         case .train: return UIColor(red: 0.70, green: 0.36, blue: 0.13, alpha: 1)
         case .truck: return UIColor(red: 0.62, green: 0.18, blue: 0.12, alpha: 1)
+        case .backreach: return UIColor(red: 0.28, green: 0.48, blue: 0.32, alpha: 1)
         }
     }
 }

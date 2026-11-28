@@ -73,7 +73,7 @@ Geteste onderwerpen: containers en lift/drops, room-capaciteit, matchmaking, hul
 4. Na het vergrendelen wijst dezelfde pijl naar de bestemming. Stuur tot de pijl groen is, laat de spreader zakken tot op de bestemming of bovenste container en kies **Ontgrendel container**.
 5. Herhaal met een volgende container. Met **Vraag hulp** kun je maximaal twee tijdelijke hulpverzoeken plaatsen.
 
-Op iPad vult de haven het scherm; de scorebalk staat bovenaan, met de thumbstick linksonder en de hoogteknoppen rechtsonder. Op iPhone blijft de bediening onder de haven staan. Verticaal scrollen is alleen actief wanneer de inhoud niet op het scherm past.
+Op iPad heeft de haven een eigen vlak tussen de score-/opdrachtbalk en de bediening. Kies een container of bestemming via de keuzemenu's bovenin. De thumbstick staat linksonder en de hoogteknoppen rechtsonder; de camerastand past zich aan het beschikbare vlak aan. Op iPhone blijft de bediening onder de haven staan. Verticaal scrollen is alleen actief wanneer de inhoud niet op het scherm past.
 
 Groen bevestigt alleen de horizontale positie; vergrendelen en lossen vereisen ook de juiste hoogte. De route is een voorstel, geen verplichte bestemming. Maximaal drie containers kunnen per bestemming worden gestapeld. De containerkleuren verwijzen naar het bronschip.
 

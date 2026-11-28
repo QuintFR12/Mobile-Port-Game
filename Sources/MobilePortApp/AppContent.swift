@@ -294,80 +294,114 @@ struct SandboxWorldView: View {
     }
 
     private func ipadLayout(size: CGSize) -> some View {
-        ZStack {
+        VStack(spacing: 8) {
+            VStack(spacing: 6) {
+                HStack {
+                    roomHeader
+                    Button("Vraag hulp") { showHelp = true }
+                        .buttonStyle(.bordered)
+                }
+                dashboardMetrics
+                ipadAssignment
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .fixedSize(horizontal: false, vertical: true)
+
             harborScene
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
 
-            VStack(spacing: 10) {
-                VStack(spacing: 8) {
-                    roomHeader
-                    dashboardMetrics
-                }
-
-                if model.hasCrane {
-                    VStack(spacing: 8) {
-                        if model.crane?.heldContainerID == nil { sourceSelection }
-                        if let container = model.selectedContainer, let destination = model.selectedDestination {
-                            assignmentControls(container: container, destination: destination)
-                        }
-                    }
-                } else {
-                    Button("Neem kraan in gebruik") { model.claimCrane() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .frame(maxWidth: .infinity)
-                }
-                helpRequestControls
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .frame(maxWidth: 1_400, maxHeight: .infinity, alignment: .top)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-
-            VStack(spacing: 8) {
-                if let crane = model.crane, model.hasCrane {
-                    HStack {
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 6) {
-                            ContainerAttachmentIndicators(isAttached: crane.heldContainerID != nil)
-                            HStack(spacing: 10) {
-                                Label("Schade \(crane.damage)/3", systemImage: "wrench.and.screwdriver")
-                                    .foregroundStyle(crane.damage > 0 ? .orange : .white)
-                                if crane.needsRepair {
-                                    Button("Repareer kraan (gratis)") { requiresRelease = true; model.repair() }
-                                        .buttonStyle(.borderedProminent)
-                                        .controlSize(.large)
-                                }
-                                Button(crane.heldContainerID == nil ? "Vergrendel container" : "Ontgrendel container") {
-                                    if crane.heldContainerID == nil { model.lift() } else { model.lower() }
-                                }
-                                .disabled(model.selectedContainer == nil || crane.needsRepair)
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.large)
-                            }
-                        }
-                    }
-
-                    CraneTouchControls(input: $input, reset: resetInput)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: min(170, max(140, size.height * 0.16)))
-                        .accessibilityLabel("Kraan en spreader. Thumbstick linksonder; hoogteknoppen rechtsonder.")
-                        .accessibilityAction(named: "Links") { model.move(x: -1, z: 0, height: 0, seconds: 0.25) }
-                        .accessibilityAction(named: "Rechts") { model.move(x: 1, z: 0, height: 0, seconds: 0.25) }
-                        .accessibilityAction(named: "Vooruit") { model.move(x: 0, z: -1, height: 0, seconds: 0.25) }
-                        .accessibilityAction(named: "Achteruit") { model.move(x: 0, z: 1, height: 0, seconds: 0.25) }
-                        .accessibilityAction(named: "Omhoog") { model.move(x: 0, z: 0, height: 1, seconds: 0.25) }
-                        .accessibilityAction(named: "Omlaag") { model.move(x: 0, z: 0, height: -1, seconds: 0.25) }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
-            .frame(maxWidth: 1_400, maxHeight: .infinity, alignment: .bottom)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            ipadControlDock
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var ipadAssignment: some View {
+        if model.hasCrane {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { ipadAssignmentChoices }
+                VStack(spacing: 6) { ipadAssignmentChoices }
+            }
+        } else {
+            Button("Neem kraan in gebruik") { model.claimCrane() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+        }
+    }
+
+    @ViewBuilder
+    private var ipadAssignmentChoices: some View {
+        if let container = model.selectedContainer, let destination = model.selectedDestination {
+            Text("\(container.source.title) → \(destination.title)")
+                .font(.headline)
+                .foregroundStyle(.white)
+        } else {
+            Text("Alle containers zijn gelost.").foregroundStyle(.white)
+        }
+        Menu {
+            ForEach(room.world.containers.filter {
+                if case .source = $0.location { return true }
+                return false
+            }) { container in
+                Button("Container: \(container.source.title)") { model.selectContainer(container) }
+            }
+        } label: {
+            Label("Container kiezen", systemImage: "shippingbox")
+        }
+        .disabled(model.crane?.heldContainerID != nil || model.selectedContainer == nil)
+        .buttonStyle(.bordered)
+
+        Menu {
+            ForEach(HarborDestination.allCases, id: \.self) { destination in
+                Button(destination.title) { model.selectDestination(destination) }
+            }
+        } label: {
+            Label("Bestemming kiezen", systemImage: "arrow.down.to.line")
+        }
+        .disabled(model.selectedContainer == nil)
+        .buttonStyle(.bordered)
+    }
+
+    private var ipadControlDock: some View {
+        VStack(spacing: 6) {
+            if let crane = model.crane, model.hasCrane {
+                HStack {
+                    ContainerAttachmentIndicators(isAttached: crane.heldContainerID != nil)
+                    Spacer()
+                    if crane.needsRepair {
+                        Button("Repareer (gratis)") { requiresRelease = true; model.repair() }
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityLabel("Kraan volledig beschadigd. Repareer gratis.")
+                    } else {
+                        Label("Schade \(crane.damage)/3", systemImage: "wrench.and.screwdriver")
+                            .foregroundStyle(crane.damage > 0 ? .orange : .white)
+                    }
+                    Button(crane.heldContainerID == nil ? "Vergrendel container" : "Ontgrendel container") {
+                        if crane.heldContainerID == nil { model.lift() } else { model.lower() }
+                    }
+                    .disabled(model.selectedContainer == nil || crane.needsRepair)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
+                .frame(height: 44)
+                CraneTouchControls(input: $input, reset: resetInput)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 140)
+                    .accessibilityLabel("Kraan en spreader. Thumbstick linksonder; hoogteknoppen rechtsonder.")
+                    .accessibilityAction(named: "Links") { model.move(x: -1, z: 0, height: 0, seconds: 0.25) }
+                    .accessibilityAction(named: "Rechts") { model.move(x: 1, z: 0, height: 0, seconds: 0.25) }
+                    .accessibilityAction(named: "Vooruit") { model.move(x: 0, z: -1, height: 0, seconds: 0.25) }
+                    .accessibilityAction(named: "Achteruit") { model.move(x: 0, z: 1, height: 0, seconds: 0.25) }
+                    .accessibilityAction(named: "Omhoog") { model.move(x: 0, z: 0, height: 1, seconds: 0.25) }
+                    .accessibilityAction(named: "Omlaag") { model.move(x: 0, z: 0, height: -1, seconds: 0.25) }
+            } else {
+                Color.clear.frame(height: 190)
+            }
+        }
     }
 
     private func phoneLayout(size: CGSize) -> some View {
@@ -642,6 +676,7 @@ final class CraneTouchView: UIView {
     private var stickOrigin = CGPoint.zero
     private var stickOffset = CGPoint.zero
     private var heightValue = 0.0
+    private var previousSize = CGSize.zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -649,9 +684,19 @@ final class CraneTouchView: UIView {
         isOpaque = false
         backgroundColor = .clear
         isAccessibilityElement = true
+        contentMode = .redraw
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.size != previousSize {
+            previousSize = bounds.size
+            resetTouches()
+        }
+        setNeedsDisplay()
+    }
 
     override func draw(_ rect: CGRect) {
         let stickSize = min(140, bounds.height)
@@ -734,7 +779,7 @@ final class CraneTouchView: UIView {
     }
 
     private func publish() {
-        let radius = min(140, bounds.height) * 0.41
+        let radius = max(1, min(140, bounds.height) * 0.41)
         onChange?(CraneTouchInput(x: Double(stickOffset.x / radius), z: Double(stickOffset.y / radius),
                                   height: heightValue, active: stickTouch != nil || heightTouch != nil))
         setNeedsDisplay()
@@ -743,7 +788,7 @@ final class CraneTouchView: UIView {
     private var heightButtonStart: CGFloat {
         let stickSize = min(140, bounds.height)
         let minimumStart = stickSize + 18
-        return min(max(minimumStart, bounds.width * 0.76), max(minimumStart, bounds.width - 150))
+        return max(minimumStart, bounds.width - 180)
     }
 }
 
@@ -776,12 +821,13 @@ struct HarborScene: View {
     let route: SandboxRoute?
 
     var body: some View {
+        GeometryReader { geometry in
         RealityView { content in
             let worldEntity = Entity()
             worldEntity.name = "sandbox-world"
             let camera = PerspectiveCamera()
-            camera.position = [0, 7.2, 8.8]
-            camera.transform.rotation = simd_quatf(angle: -.pi / 4.8, axis: [1, 0, 0])
+            camera.name = "harbor-camera"
+            HarborScene.updateCamera(camera, viewport: geometry.size)
             worldEntity.addChild(camera)
 
             let asphalt = HarborScene.makeBox([12, 0.12, 7], [0, -0.06, 0], .init(red: 0.18, green: 0.19, blue: 0.20, alpha: 1))
@@ -810,6 +856,9 @@ struct HarborScene: View {
             content.add(worldEntity)
         } update: { content in
             guard let worldEntity = content.entities.first(where: { $0.name == "sandbox-world" }) else { return }
+            if let camera = worldEntity.children.first(where: { $0.name == "harbor-camera" }) as? PerspectiveCamera {
+                HarborScene.updateCamera(camera, viewport: geometry.size)
+            }
             let cranePosition = world.cranes.first?.positionX ?? 0
             let craneZ = world.cranes.first?.positionZ ?? -1
             let level = world.cranes.first?.spreaderLevel ?? 3
@@ -856,6 +905,16 @@ struct HarborScene: View {
             } ?? false
             HarborScene.updateMarker(in: worldEntity, position: markerPosition, aligned: aligned)
         }
+        }
+    }
+
+    static func updateCamera(_ camera: PerspectiveCamera, viewport: CGSize) {
+        let aspect = Float(max(1, viewport.width) / max(1, viewport.height))
+        let distance = max(12, 12 / max(0.5, aspect))
+        let target = SIMD3<Float>(0, 0.8, -1.6)
+        let direction = simd_normalize(SIMD3<Float>(4.5, 10, 11))
+        camera.camera.fieldOfViewInDegrees = 55
+        camera.look(at: target, from: target + direction * distance, relativeTo: nil)
     }
 
     static func makeBox(_ size: SIMD3<Float>, _ position: SIMD3<Float>, _ color: UIColor) -> ModelEntity {
@@ -924,11 +983,11 @@ struct HarborScene: View {
         let safetyOrange = UIColor(red: 0.82, green: 0.31, blue: 0.12, alpha: 1)
         let yellow = UIColor(red: 0.95, green: 0.72, blue: 0.10, alpha: 1)
 
-        let portalX: [Float] = [-2.0, 2.0]
+        let portalX: [Float] = [-1.4, 1.4]
         let portalZ: [Float] = [-4.0, 1.55]
         for x in portalX {
             for z in portalZ {
-                crane.addChild(makeBox([0.30, 2.55, 0.34], [x, 1.28, z], steel))
+                crane.addChild(makeBox([0.16, 2.55, 0.18], [x, 1.28, z], steel))
                 crane.addChild(makeBox([0.66, 0.18, 0.72], [x, 0.12, z], shadowSteel))
                 for wheelOffset in [-0.20 as Float, 0.20] {
                     let wheel = ModelEntity(
@@ -957,17 +1016,11 @@ struct HarborScene: View {
         }
 
         for x in portalX {
-            crane.addChild(makeBox([0.34, 0.28, 12.0], [x, 2.82, -1.25], steel))
-            crane.addChild(makeBox([0.46, 0.10, 12.0], [x, 2.63, -1.25], lightSteel))
+            crane.addChild(makeBox([0.16, 0.16, 9.0], [x, 2.82, -1.25], steel))
+            crane.addChild(makeBox([0.20, 0.06, 9.0], [x, 2.69, -1.25], lightSteel))
         }
-        crane.addChild(makeBox([4.25, 0.34, 0.42], [0, 2.78, -4.0], steel))
-        crane.addChild(makeBox([4.25, 0.34, 0.42], [0, 2.78, 1.55], steel))
-        crane.addChild(makeBox([4.5, 0.16, 0.18], [0, 3.04, -4.0], lightSteel))
-        crane.addChild(makeBox([4.5, 0.16, 0.18], [0, 3.04, 1.55], lightSteel))
-
-        for z in stride(from: -6.0 as Float, through: 3.5, by: 1.5) {
-            crane.addChild(makeBox([4.0, 0.10, 0.12], [0, 2.99, z], shadowSteel))
-        }
+        crane.addChild(makeBox([2.95, 0.14, 0.16], [0, 2.78, -4.0], steel))
+        crane.addChild(makeBox([2.95, 0.14, 0.16], [0, 2.78, 1.55], steel))
 
         for x in portalX {
             crane.addChild(makeBeam(
@@ -990,15 +1043,15 @@ struct HarborScene: View {
             ))
         }
 
-        let cabin = makeBox([0.95, 0.60, 1.0], [2.05, 2.30, 0.55], safetyOrange)
+        let cabin = makeBox([0.55, 0.45, 0.65], [1.65, 2.30, 0.55], safetyOrange)
         cabin.name = "operator-cabin"
         crane.addChild(cabin)
-        crane.addChild(makeBox([0.99, 0.12, 1.04], [2.05, 2.66, 0.55], shadowSteel))
+        crane.addChild(makeBox([0.60, 0.08, 0.70], [1.65, 2.56, 0.55], shadowSteel))
         let trolley = Entity()
         trolley.name = "trolley"
-        trolley.addChild(makeBox([3.65, 0.20, 0.62], [0, 2.48, 0], safetyOrange))
-        trolley.addChild(makeBox([3.30, 0.12, 0.45], [0, 2.62, 0], yellow))
-        for x in [-1.65 as Float, 1.65] {
+        trolley.addChild(makeBox([2.45, 0.12, 0.35], [0, 2.48, 0], safetyOrange))
+        trolley.addChild(makeBox([2.30, 0.08, 0.25], [0, 2.62, 0], yellow))
+        for x in [-1.25 as Float, 1.25] {
             for z in [-0.22 as Float, 0.22] {
                 let roller = ModelEntity(
                     mesh: .generateCylinder(height: 0.22, radius: 0.10),

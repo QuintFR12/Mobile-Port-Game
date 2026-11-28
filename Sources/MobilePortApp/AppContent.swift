@@ -318,23 +318,27 @@ private struct BargePlanView: View {
             return position.occupies(slot: slot, length: container.length)
         }
         if let container {
-            let planned = room.world.unloadPlan.containerIDs.contains(container.id)
-            let blocked = SandboxWorldMutation.isBlockedOnBarge(container, world: room.world)
-            Button {
-                if planned, model.hasCrane, model.crane?.heldContainerID == nil {
-                    model.selectContainer(container)
-                    if model.selectedContainerID == container.id { dismiss() }
+            if container.bargePosition?.slot == slot {
+                let planned = room.world.unloadPlan.containerIDs.contains(container.id)
+                let blocked = SandboxWorldMutation.isBlockedOnBarge(container, world: room.world)
+                Button {
+                    if planned, model.hasCrane, model.crane?.heldContainerID == nil {
+                        model.selectContainer(container)
+                        if model.selectedContainerID == container.id { dismiss() }
+                    }
+                } label: {
+                    Text(container.length == .fortyFeet ? "40" : "20")
+                        .font(.caption2.bold())
+                        .frame(width: container.length == .fortyFeet ? 56 : 27, height: 24)
+                        .background(planned ? (blocked ? Color.orange : Color.blue) : Color.gray)
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 3))
                 }
-            } label: {
-                Text(container.length == .fortyFeet ? "40" : "20")
-                    .font(.caption2.bold())
-                    .frame(width: 27, height: 24)
-                    .background(planned ? (blocked ? Color.orange : Color.blue) : Color.gray)
-                    .foregroundStyle(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(container.planLabel), \(planned ? (blocked ? "lossen, geblokkeerd" : "lossen") : "blijft aan boord")")
+            } else {
+                EmptyView()
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(container.planLabel), \(planned ? (blocked ? "lossen, geblokkeerd" : "lossen") : "blijft aan boord")")
         } else {
             Color.secondary.opacity(0.15)
                 .frame(width: 27, height: 24)

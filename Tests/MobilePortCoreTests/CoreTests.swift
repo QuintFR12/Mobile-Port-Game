@@ -442,19 +442,15 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertNil(SandboxRoute.active(in: session.roomSnapshot()!.world, containerID: container.id, destination: destination))
     }
 
-    func testBargeUnloadPlanRespectsStackAndTracksProgress() {
+    func testBargeContainersRespectStackAndCanBeDeliveredInAnyOrder() {
         let session = InProcessSandboxSession()
         let room = session.joinOrCreate(playerName: "A")
         let player = room.world.players[0].id
-        let plannedIDs = room.world.unloadPlan.containerIDs
-        XCTAssertEqual(room.world.unloadPlan.ship, .barge)
-        XCTAssertEqual(plannedIDs.count, 3)
-
-        let first = room.world.containers.first(where: { $0.id == plannedIDs[0] })!
-        let upper = room.world.containers.first(where: { $0.id == plannedIDs[1] })!
-        let forty = room.world.containers.first(where: { $0.id == plannedIDs[2] })!
+        let first = room.world.containers.first { $0.bargePosition?.row == 2 && $0.bargePosition?.layer == 1 }!
+        let upper = room.world.containers.first { $0.bargePosition?.row == 2 && $0.bargePosition?.layer == 2 }!
+        let forty = room.world.containers.first { $0.bargePosition?.row == 3 && $0.length == .fortyFeet }!
         let remainingOnShip = room.world.containers.first {
-            $0.source == room.world.unloadPlan.ship && !plannedIDs.contains($0.id)
+            $0.source == .barge && $0.bargePosition?.row == 1
         }!
         XCTAssertTrue(SandboxWorldMutation.isBlockedOnBarge(first, world: room.world))
         XCTAssertFalse(SandboxWorldMutation.isBlockedOnBarge(upper, world: room.world))
@@ -484,8 +480,7 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .backreach))
 
         var updatedWorld = session.roomSnapshot()!.world
-        XCTAssertEqual(updatedWorld.unloadPlan.completedCount, 1)
-        XCTAssertFalse(updatedWorld.unloadPlan.isComplete)
+        XCTAssertEqual(updatedWorld.deliveredCount, 1)
         XCTAssertEqual(updatedWorld.containers.first(where: { $0.id == remainingOnShip.id })?.location, .source(.barge))
 
         updatedWorld.cranes[0].positionX = first.sourcePosition.x
@@ -513,53 +508,9 @@ final class SandboxWorldTests: XCTestCase {
         session.updateWorld(updatedWorld)
         XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .truck))
         let completedWorld = session.roomSnapshot()!.world
-        XCTAssertTrue(completedWorld.unloadPlan.isComplete)
-        XCTAssertEqual(completedWorld.unloadPlan.completedCount, 3)
+        XCTAssertEqual(completedWorld.deliveredCount, 3)
         XCTAssertEqual(completedWorld.containers.first(where: { $0.id == remainingOnShip.id })?.location, .source(.barge))
         XCTAssertEqual(completedWorld.contracts.first?.progress, 3)
-    }
-
-    func testActiveUnloadLayerAdvancesAfterPlannedTasksOnly() {
-        var world = SandboxWorld()
-        let planned = world.unloadPlan.containerIDs.compactMap { id in
-            world.containers.first(where: { $0.id == id })
-        }
-        let remainingCargo = world.containers.first {
-            $0.source == .barge && !world.unloadPlan.containerIDs.contains($0.id)
-        }!
-        let upper = planned.first { $0.bargePosition?.layer == 2 }!
-
-        XCTAssertEqual(world.unloadPlan.activeLayer(in: world.containers), 2)
-        XCTAssertTrue(world.unloadPlan.markUnloaded(upper.id))
-        XCTAssertEqual(world.unloadPlan.activeLayer(in: world.containers), 1)
-        XCTAssertTrue(world.containers.contains(remainingCargo))
-        XCTAssertEqual(Set(world.unloadPlan.pendingContainers(on: 1, in: world.containers).map(\.id)),
-                       Set(planned.filter { $0.bargePosition?.layer == 1 }.map(\.id)))
-
-        for container in planned where container.bargePosition?.layer == 1 {
-            XCTAssertTrue(world.unloadPlan.markUnloaded(container.id))
-        }
-        XCTAssertNil(world.unloadPlan.activeLayer(in: world.containers))
-        XCTAssertTrue(world.containers.contains(remainingCargo))
-    }
-
-    func testUnplannedCargoBlocksAnActiveUnloadTaskWithoutBecomingAPlanTask() {
-        let planned = SandboxContainer(
-            source: .barge, location: .source(.barge),
-            bargePosition: BargePosition(row: 2, slot: 7, layer: 1)
-        )
-        let staying = SandboxContainer(
-            source: .barge, location: .source(.barge),
-            bargePosition: BargePosition(row: 2, slot: 7, layer: 2)
-        )
-        var world = SandboxWorld()
-        world.containers = [planned, staying]
-        world.unloadPlan = SandboxUnloadPlan(ship: .barge, containerIDs: [planned.id])
-
-        XCTAssertEqual(world.unloadPlan.activeLayer(in: world.containers), 1)
-        XCTAssertEqual(world.unloadPlan.blockedContainers(on: 1, world: world).map(\.id), [planned.id])
-        XCTAssertEqual(world.unloadPlan.pendingContainers(on: 1, in: world.containers).map(\.id), [planned.id])
-        XCTAssertFalse(world.unloadPlan.containerIDs.contains(staying.id))
     }
 
     func testBargeFortyFootFootprintAndBlockingOnEitherSlot() {
@@ -597,7 +548,7 @@ final class SandboxWorldTests: XCTestCase {
         move(session, player, .backward, 9)
         move(session, player, .down, 3)
         XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .backreach))
-        XCTAssertEqual(session.roomSnapshot()!.world.unloadPlan.completedCount, 1)
+        XCTAssertEqual(session.roomSnapshot()!.world.deliveredCount, 1)
         XCTAssertEqual(session.roomSnapshot()!.world.metrics.incidents, 0)
     }
 
@@ -617,7 +568,7 @@ final class SandboxWorldTests: XCTestCase {
         move(session, player, .backward, 8)
         move(session, player, .down, 3)
         XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .backreach))
-        XCTAssertEqual(session.roomSnapshot()!.world.unloadPlan.completedCount, 1)
+        XCTAssertEqual(session.roomSnapshot()!.world.deliveredCount, 1)
         XCTAssertEqual(session.roomSnapshot()!.world.metrics.incidents, 0)
     }
 
@@ -650,15 +601,19 @@ final class SandboxWorldTests: XCTestCase {
         world = session.roomSnapshot()!.world
         route = SandboxRoute.active(in: world, containerID: container.id, destination: .truck)!
         XCTAssertEqual(route.stage, .deliver)
-        XCTAssertEqual(route.target, .destination(.truck))
-        XCTAssertFalse(route.isHorizontallyAligned(with: world.cranes[0]))
+        XCTAssertEqual(route.target, .quay(QuayPosition(x: 0, z: -4)))
+        XCTAssertFalse(route.dropZoneAvailable)
+        XCTAssertTrue(route.isHorizontallyAligned(with: world.cranes[0]))
         world.cranes[0].positionX = 3
         world.cranes[0].positionZ = 1.5
         world.cranes[0].spreaderLevel = 3
+        route = SandboxRoute.active(in: world, containerID: container.id, destination: .truck)!
+        XCTAssertEqual(route.target, .destination(.truck))
+        XCTAssertTrue(route.dropZoneAvailable)
         XCTAssertTrue(route.isHorizontallyAligned(with: world.cranes[0]))
         session.updateWorld(world)
         XCTAssertFalse(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .truck))
-        XCTAssertEqual(SandboxRoute.active(in: world, containerID: container.id, destination: .train)?.target, .destination(.train))
+        XCTAssertEqual(SandboxRoute.active(in: world, containerID: container.id, destination: .train)?.target, .destination(.truck))
         world.cranes[0].positionZ = 1.5 - SandboxWorldMutation.alignmentTolerance - 0.0001
         XCTAssertFalse(route.isHorizontallyAligned(with: world.cranes[0]))
         world.cranes[0].positionZ = 1.5
@@ -668,6 +623,179 @@ final class SandboxWorldTests: XCTestCase {
         world = session.roomSnapshot()!.world
         XCTAssertNil(SandboxRoute.active(in: world, containerID: container.id, destination: .truck))
         XCTAssertEqual(SandboxRoute.active(in: world, containerID: room.world.containers[0].id, destination: .train)?.target, .source(.barge))
+    }
+
+    func testFreeQuayDropStoresActualPositionAndUpdatesDeliveryMetrics() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        let container = room.world.containers.first { $0.source == .barge && $0.bargePosition?.row == 1 }!
+        XCTAssertTrue(session.claimCrane(playerID: player))
+
+        var world = session.roomSnapshot()!.world
+        let position = QuayPosition(x: 0.6, z: -1.5)
+        world.cranes[0].positionX = position.x
+        world.cranes[0].positionZ = position.z
+        world.cranes[0].spreaderLevel = 0
+        world.cranes[0].spreaderLength = container.length
+        world.cranes[0].heldContainerID = container.id
+        world.cranes[0].phase = .lifting
+        world.containers[world.containers.firstIndex(where: { $0.id == container.id })!].location = .crane
+        session.updateWorld(world)
+
+        let route = SandboxRoute.active(in: world, containerID: container.id, destination: .train)!
+        XCTAssertEqual(route.target, .quay(position))
+        XCTAssertTrue(route.dropZoneAvailable)
+        XCTAssertTrue(route.isHorizontallyAligned(with: world.cranes[0]))
+        XCTAssertEqual(SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", at: position), .valid)
+        XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, at: position))
+
+        let dropped = session.roomSnapshot()!.world
+        XCTAssertEqual(dropped.containers.first(where: { $0.id == container.id })?.location, .quay(position))
+        XCTAssertEqual(dropped.containers.first(where: { $0.id == container.id })?.destinationLevel, 0)
+        XCTAssertEqual(HarborGeometry.containerBox(dropped.containers.first(where: { $0.id == container.id })!)?.center.x, position.x)
+        XCTAssertEqual(HarborGeometry.containerBox(dropped.containers.first(where: { $0.id == container.id })!)?.center.z, position.z)
+        XCTAssertEqual(dropped.deliveredCount, 1)
+        XCTAssertEqual(dropped.contracts[0].progress, 1)
+    }
+
+    func testQuayDropAllowsReachableOpenPavingBeyondTheInnerQuayZone() {
+        var world = SandboxWorld()
+        let container = world.containers[0]
+        world.containers = [container]
+        world.containers[0].location = .crane
+        let position = QuayPosition(x: 1.5, z: 1.0)
+        world.cranes[0].heldContainerID = container.id
+        world.cranes[0].phase = .lifting
+        world.cranes[0].spreaderLength = container.length
+        world.cranes[0].positionX = position.x
+        world.cranes[0].positionZ = position.z
+        world.cranes[0].spreaderLevel = 0
+
+        XCTAssertTrue(HarborGeometry.isReachableQuayPosition(position, length: container.length))
+        XCTAssertEqual(
+            SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", at: position),
+            .valid
+        )
+    }
+
+    func testQuayDropRejectsTruckCabOverlap() {
+        let container = SandboxContainer(
+            source: .deepsea, location: .crane, length: .fortyFeet
+        )
+        var world = SandboxWorld()
+        world.containers = [container]
+        world.cranes[0].heldContainerID = container.id
+        world.cranes[0].phase = .lifting
+        world.cranes[0].spreaderLength = .fortyFeet
+        world.cranes[0].positionX = 3.5
+        world.cranes[0].positionZ = 1.5
+        world.cranes[0].spreaderLevel = 0
+        let position = QuayPosition(x: 3.5, z: 1.5)
+
+        XCTAssertEqual(
+            SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", at: position),
+            .positionOccupied
+        )
+    }
+
+    func testQuayDropRejectsWaterAndOccupiedFootprints() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        let container = room.world.containers[1]
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        var world = session.roomSnapshot()!.world
+        let waterPosition = QuayPosition(x: 0, z: -3.3)
+        world.cranes[0].positionX = waterPosition.x
+        world.cranes[0].positionZ = waterPosition.z
+        world.cranes[0].spreaderLevel = 0
+        world.cranes[0].heldContainerID = container.id
+        world.cranes[0].phase = .lifting
+        world.containers[1].location = .crane
+        session.updateWorld(world)
+        XCTAssertEqual(
+            SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", at: waterPosition),
+            .dropZoneUnavailable
+        )
+        XCTAssertFalse(session.lowerContainer(craneID: "kraan-1", playerID: player, at: waterPosition))
+
+        let occupied = QuayPosition(x: 0, z: -1.5)
+        var blockedWorld = session.roomSnapshot()!.world
+        var parked = SandboxContainer(
+            source: .barge, location: .quay(occupied),
+            length: .fortyFeet
+        )
+        parked.destinationLevel = 0
+        blockedWorld.containers.append(parked)
+        blockedWorld.cranes[0].positionX = 1.2
+        blockedWorld.cranes[0].positionZ = occupied.z
+        session.updateWorld(blockedWorld)
+        let overlap = QuayPosition(x: 1.2, z: occupied.z)
+        XCTAssertEqual(
+            SandboxWorldMutation.validateDrop(world: blockedWorld, craneID: "kraan-1", at: overlap),
+            .positionOccupied
+        )
+        XCTAssertFalse(session.lowerContainer(craneID: "kraan-1", playerID: player, at: overlap))
+    }
+
+    func testQuayStackSupportsTwentyOnFortyButRejectsFortyOnTwenty() {
+        let position = QuayPosition(x: 0, z: -1.5)
+        var lowerForty = SandboxContainer(
+            source: .barge, location: .quay(position), length: .fortyFeet
+        )
+        lowerForty.destinationLevel = 0
+        let upperTwenty = SandboxContainer(
+            source: .shortsea, location: .crane
+        )
+        var world = SandboxWorld()
+        world.containers.append(lowerForty)
+        world.containers[1] = upperTwenty
+        world.cranes[0].heldContainerID = upperTwenty.id
+        world.cranes[0].spreaderLength = .twentyFeet
+        world.cranes[0].positionX = position.x
+        world.cranes[0].positionZ = position.z
+        world.cranes[0].spreaderLevel = 1
+        XCTAssertEqual(
+            SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", at: position),
+            .valid
+        )
+
+        var lowerTwenty = SandboxContainer(source: .barge, location: .quay(position))
+        lowerTwenty.destinationLevel = 0
+        let upperForty = SandboxContainer(
+            source: .deepsea, location: .crane, length: .fortyFeet
+        )
+        world.containers = [lowerTwenty, upperForty]
+        world.cranes[0].heldContainerID = upperForty.id
+        world.cranes[0].spreaderLength = .fortyFeet
+        XCTAssertEqual(
+            SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", at: position),
+            .unsupportedStack
+        )
+    }
+
+    func testQuayStackCannotExceedThreeContainers() {
+        let position = QuayPosition(x: 0, z: -1.5)
+        var lower = SandboxContainer(source: .barge, location: .quay(position), length: .fortyFeet)
+        var middle = SandboxContainer(source: .barge, location: .quay(position))
+        var upper = SandboxContainer(source: .barge, location: .quay(position))
+        lower.destinationLevel = 0
+        middle.destinationLevel = 1
+        upper.destinationLevel = 2
+        let held = SandboxContainer(source: .deepsea, location: .crane)
+        var world = SandboxWorld()
+        world.containers = [lower, middle, upper, held]
+        world.cranes[0].heldContainerID = held.id
+        world.cranes[0].spreaderLength = held.length
+        world.cranes[0].positionX = position.x
+        world.cranes[0].positionZ = position.z
+        world.cranes[0].spreaderLevel = 3
+
+        XCTAssertEqual(
+            SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", at: position),
+            .destinationUnavailable
+        )
     }
 
     func testFractionalAlignmentAndSafeLowering() {
@@ -726,7 +854,7 @@ final class SandboxWorldTests: XCTestCase {
         let snapshot = session.roomSnapshot()
         XCTAssertEqual(snapshot?.world.metrics.throughput, 1)
         XCTAssertGreaterThan(snapshot?.world.metrics.harborScore ?? 0, 0)
-        XCTAssertEqual(snapshot?.world.contracts[0].progress, 0)
+        XCTAssertEqual(snapshot?.world.contracts[0].progress, 1)
     }
 
     func testLiftAndDropStateMachine() {

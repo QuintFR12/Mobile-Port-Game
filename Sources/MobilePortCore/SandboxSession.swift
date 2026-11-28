@@ -117,10 +117,20 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
             next.positionX = min(3.5, max(-3.5, current.positionX + x))
             next.positionZ = min(1.5, max(-4, current.positionZ + z))
             next.spreaderLevel = min(3, max(0, current.spreaderLevel + height))
-            if current.heldContainerID != nil, height < 0,
-               let destination = HarborDestination.allCases.first(where: { SandboxWorldMutation.isAligned(next, with: .destination($0)) }) {
-                let floor = Double(SandboxWorldMutation.stackHeight(world: room.world, destination: destination))
-                if current.spreaderLevel >= floor {
+            if height < 0, let heldID = current.heldContainerID,
+               let container = room.world.containers.first(where: { $0.id == heldID }) {
+                let floor: Double?
+                if let destination = HarborDestination.allCases.first(where: {
+                    SandboxWorldMutation.isAligned(next, with: .destination($0))
+                }) {
+                    floor = Double(SandboxWorldMutation.stackHeight(world: room.world, destination: destination))
+                } else {
+                    let position = QuayPosition(x: next.positionX, z: next.positionZ)
+                    floor = SandboxWorldMutation.quayDropLevel(
+                        world: room.world, position: position, container: container
+                    ).map(Double.init)
+                }
+                if let floor, current.spreaderLevel >= floor {
                     next.spreaderLevel = max(floor, next.spreaderLevel)
                 }
             }
@@ -298,29 +308,74 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
     public func lowerContainer(craneID: String, playerID: String, destination: HarborDestination) -> Bool {
         guard let activeRoomID, var room = rooms[activeRoomID] else { return false }
         let validation = SandboxWorldMutation.validateDrop(world: room.world, craneID: craneID, destination: destination)
-        guard validation == .valid,
-              var crane = room.world.cranes.first(where: { $0.id == craneID }),
+        guard validation == .valid else { return false }
+        let level = SandboxWorldMutation.stackHeight(world: room.world, destination: destination)
+        guard finishLowering(
+            room: &room, craneID: craneID, playerID: playerID,
+            location: .destination(destination), level: level
+        ) else { return false }
+        rooms[activeRoomID] = room
+        return true
+    }
+
+    public func lowerContainer(craneID: String, playerID: String, at position: QuayPosition) -> Bool {
+        guard let activeRoomID, var room = rooms[activeRoomID],
+              let crane = room.world.cranes.first(where: { $0.id == craneID }) else { return false }
+        if let destination = HarborDestination.allCases.first(where: {
+            SandboxWorldMutation.isAligned(crane, x: position.x, z: position.z)
+                && SandboxWorldMutation.isAligned(crane, with: .destination($0))
+        }) {
+            guard SandboxWorldMutation.validateDrop(
+                world: room.world, craneID: craneID, destination: destination
+            ) == .valid else { return false }
+            let level = SandboxWorldMutation.stackHeight(world: room.world, destination: destination)
+            guard finishLowering(
+                room: &room, craneID: craneID, playerID: playerID,
+                location: .destination(destination), level: level
+            ) else { return false }
+        } else {
+            guard SandboxWorldMutation.validateDrop(
+                world: room.world, craneID: craneID, at: position
+            ) == .valid,
+            let container = crane.heldContainerID.flatMap({ id in room.world.containers.first(where: { $0.id == id }) }),
+            let level = SandboxWorldMutation.quayDropLevel(
+                world: room.world, position: position, container: container
+            ) else { return false }
+            guard finishLowering(
+                room: &room, craneID: craneID, playerID: playerID,
+                location: .quay(position), level: level
+            ) else { return false }
+        }
+        rooms[activeRoomID] = room
+        return true
+    }
+
+    private func finishLowering(
+        room: inout SandboxRoom,
+        craneID: String,
+        playerID: String,
+        location: SandboxLocation,
+        level: Int
+    ) -> Bool {
+        guard var crane = room.world.cranes.first(where: { $0.id == craneID }),
               crane.ownerPlayerID == playerID,
               !crane.needsRepair,
               let containerID = crane.heldContainerID,
               var container = room.world.containers.first(where: { $0.id == containerID }) else { return false }
         crane.phase = .selected
         crane.heldContainerID = nil
-        container.location = .destination(destination)
+        container.location = location
         container.loadingStatus = "Gelost"
-        container.destinationLevel = SandboxWorldMutation.stackHeight(world: room.world, destination: destination)
+        container.destinationLevel = level
         room.world.deliveredCount += 1
-        let completedPlanContainer = room.world.unloadPlan.markUnloaded(containerID)
         room.world.metrics.throughput += 1
         room.world.metrics.energyUsed += 2
         room.world.metrics.harborReward += 100
-        if completedPlanContainer {
-            for index in room.world.contracts.indices {
-                room.world.contracts[index].progress = min(
-                    room.world.contracts[index].target,
-                    room.world.contracts[index].progress + 1
-                )
-            }
+        for index in room.world.contracts.indices {
+            room.world.contracts[index].progress = min(
+                room.world.contracts[index].target,
+                room.world.contracts[index].progress + 1
+            )
         }
         if let craneIndex = room.world.cranes.firstIndex(where: { $0.id == craneID }) {
             room.world.cranes[craneIndex] = crane
@@ -328,7 +383,6 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         if let containerIndex = room.world.containers.firstIndex(where: { $0.id == containerID }) {
             room.world.containers[containerIndex] = container
         }
-        rooms[activeRoomID] = room
         return true
     }
 }

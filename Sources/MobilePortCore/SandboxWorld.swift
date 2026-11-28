@@ -28,16 +28,28 @@ public enum HarborDestination: String, Codable, Sendable, CaseIterable {
     }
 }
 
+public struct QuayPosition: Hashable, Codable, Sendable {
+    public let x: Double
+    public let z: Double
+
+    public init(x: Double, z: Double) {
+        self.x = x
+        self.z = z
+    }
+}
+
 public enum SandboxLocation: Hashable, Codable, Sendable {
     case source(HarborSource)
     case crane
     case destination(HarborDestination)
+    case quay(QuayPosition)
 
     public var title: String {
         switch self {
         case .source(let source): return source.title
         case .crane: return "Kraan"
         case .destination(let destination): return destination.title
+        case .quay: return "Kade"
         }
     }
 
@@ -55,6 +67,8 @@ public enum SandboxLocation: Hashable, Codable, Sendable {
             case .truck: return (3, 1.5)
             case .backreach: return (0, 1.5)
             }
+        case .quay(let position):
+            return (position.x, position.z)
         case .crane:
             return nil
         }
@@ -207,6 +221,9 @@ public struct HarborBox: Sendable {
 }
 
 public enum HarborGeometry {
+    private static let quayCenterXRange = -3.5...3.5
+    private static let quayCenterZRange = -2.8...1.5
+
     public static func containerSize(_ length: ContainerLength) -> SIMD3<Double> {
         [length.worldLength, 0.55, 0.55]
     }
@@ -219,6 +236,17 @@ public enum HarborGeometry {
     public static let truckCab = HarborBox(center: [4.6, 0.53, 1.5], size: [0.65, 0.6, 0.7])
     public static let containerBaseY = 0.505
     public static let levelHeight = 0.55
+
+    public static func isReachableQuayPosition(_ position: QuayPosition, length: ContainerLength) -> Bool {
+        let halfLength = containerSize(length).x / 2
+        let halfDepth = containerSize(length).z / 2
+        return quayCenterXRange.contains(position.x)
+            && quayCenterZRange.contains(position.z)
+            && position.x - halfLength >= -6
+            && position.x + halfLength <= 6
+            && position.z - halfDepth >= -3.1
+            && position.z + halfDepth <= 3.5
+    }
 
     public static func sourcePosition(_ source: HarborSource, slot: Int) -> (x: Double, z: Double) {
         switch source {
@@ -235,8 +263,8 @@ public enum HarborGeometry {
         case .source:
             point = container.sourcePosition
             level = container.sourceLevel
-        case .destination(let destination):
-            guard let destinationPoint = SandboxLocation.destination(destination).position else { return nil }
+        case .destination, .quay:
+            guard let destinationPoint = container.location.position else { return nil }
             point = destinationPoint
             level = container.destinationLevel ?? 0
         case .crane:
@@ -360,57 +388,11 @@ public struct HarborUpgradeDecision: Identifiable, Codable, Equatable, Sendable 
     }
 }
 
-public struct SandboxUnloadPlan: Codable, Equatable, Sendable {
-    public let ship: HarborSource
-    public let containerIDs: [UUID]
-    public private(set) var unloadedContainerIDs: Set<UUID>
-
-    public init(ship: HarborSource, containerIDs: [UUID], unloadedContainerIDs: Set<UUID> = []) {
-        self.ship = ship
-        self.containerIDs = containerIDs
-        self.unloadedContainerIDs = unloadedContainerIDs
-    }
-
-    public var completedCount: Int { unloadedContainerIDs.intersection(containerIDs).count }
-    public var isComplete: Bool { completedCount == containerIDs.count }
-
-    public func activeLayer(in containers: [SandboxContainer]) -> Int? {
-        containerIDs
-            .filter { !unloadedContainerIDs.contains($0) }
-            .compactMap { id in containers.first(where: { $0.id == id })?.bargePosition?.layer }
-            .max()
-    }
-
-    public func pendingContainers(on layer: Int, in containers: [SandboxContainer]) -> [SandboxContainer] {
-        containerIDs
-            .filter { !unloadedContainerIDs.contains($0) }
-            .compactMap { id in containers.first(where: { $0.id == id }) }
-            .filter { $0.bargePosition?.layer == layer }
-    }
-
-    public func blockedContainers(on layer: Int, world: SandboxWorld) -> [SandboxContainer] {
-        pendingContainers(on: layer, in: world.containers).filter {
-            if case .source(.barge) = $0.location {
-                return SandboxWorldMutation.isBlockedOnBarge($0, world: world)
-            }
-            return false
-        }
-    }
-
-    @discardableResult
-    public mutating func markUnloaded(_ containerID: UUID) -> Bool {
-        guard containerIDs.contains(containerID) else { return false }
-        unloadedContainerIDs.insert(containerID)
-        return true
-    }
-}
-
 public struct SandboxWorld: Codable, Equatable, Sendable {
     public var players: [SandboxPlayer]
     public var cranes: [SandboxCrane]
     public var containers: [SandboxContainer]
     public var deliveredCount: Int
-    public var unloadPlan: SandboxUnloadPlan
     public var helpRequests: [HelpRequest]
     public var metrics: HarborMetrics
     public var contracts: [SharedContract]
@@ -429,10 +411,9 @@ public struct SandboxWorld: Codable, Equatable, Sendable {
         let bargeForty = SandboxContainer(source: .barge, location: .source(.barge), length: .fortyFeet, bargePosition: BargePosition(row: 3, slot: 7, layer: 1))
         containers = [bargeContainer, shortseaContainer, deepseaFortyFoot, deepseaTwentyFoot, deepseaRemainingCargo, bargeLower, bargeUpper, bargeForty]
         deliveredCount = 0
-        unloadPlan = SandboxUnloadPlan(ship: .barge, containerIDs: [bargeLower.id, bargeUpper.id, bargeForty.id])
         helpRequests = []
         metrics = HarborMetrics()
-        contracts = [SharedContract(title: "Losplan binnenvaart", target: 3)]
+        contracts = [SharedContract(title: "Containerverplaatsingen", target: 3)]
         upgradeDecisions = [
             HarborUpgradeDecision(title: "Efficienter kraanlicht"),
             HarborUpgradeDecision(title: "Snellere treinzone")
@@ -447,6 +428,8 @@ public struct SandboxRoute: Equatable, Sendable {
     public let destination: HarborDestination
     public let stage: Stage
     public let target: SandboxLocation
+    public let targetLevel: Int
+    public let dropZoneAvailable: Bool
     public let containerLength: ContainerLength
     public let sourceSlot: Int
     public let bargePosition: BargePosition?
@@ -472,16 +455,46 @@ public struct SandboxRoute: Equatable, Sendable {
               let container = world.containers.first(where: { $0.id == containerID }) else { return nil }
         let stage: Stage
         let target: SandboxLocation
+        let targetLevel: Int
+        let dropZoneAvailable: Bool
         switch container.location {
         case .source(let source):
             stage = .collect
             target = .source(source)
+            targetLevel = container.sourceLevel
+            dropZoneAvailable = true
         case .crane where world.cranes.contains(where: { $0.heldContainerID == containerID }):
             stage = .deliver
-            target = .destination(destination)
+            guard let crane = world.cranes.first(where: { $0.heldContainerID == containerID }) else { return nil }
+            if let vehicle = HarborDestination.allCases.first(where: {
+                SandboxWorldMutation.isAligned(crane, with: .destination($0))
+            }) {
+                target = .destination(vehicle)
+                targetLevel = SandboxWorldMutation.stackHeight(world: world, destination: vehicle)
+                dropZoneAvailable = SandboxWorldMutation.destinationCanSupport(
+                    container: container, world: world, destination: vehicle
+                )
+            } else {
+                let position = QuayPosition(x: crane.positionX, z: crane.positionZ)
+                target = .quay(position)
+                if let level = SandboxWorldMutation.quayDropLevel(
+                    world: world, position: position, container: container
+                ) {
+                    targetLevel = level
+                    dropZoneAvailable = true
+                } else {
+                    targetLevel = 0
+                    dropZoneAvailable = false
+                }
+            }
         default: return nil
         }
-        return SandboxRoute(containerID: containerID, source: container.source, destination: destination, stage: stage, target: target, containerLength: container.length, sourceSlot: container.sourceSlot, bargePosition: container.bargePosition)
+        return SandboxRoute(
+            containerID: containerID, source: container.source, destination: destination,
+            stage: stage, target: target, targetLevel: targetLevel,
+            dropZoneAvailable: dropZoneAvailable, containerLength: container.length,
+            sourceSlot: container.sourceSlot, bargePosition: container.bargePosition
+        )
     }
 }
 
@@ -493,6 +506,8 @@ public enum LoadingValidation: Equatable, Sendable {
     case spreaderMismatch
     case equipmentTransitioning
     case unsupportedStack
+    case dropZoneUnavailable
+    case positionOccupied
 }
 
 public struct SandboxWorldMutation {
@@ -528,6 +543,73 @@ public struct SandboxWorldMutation {
         world.containers.filter { $0.location == .destination(destination) }.count
     }
 
+    public static func quayDropLevel(
+        world: SandboxWorld,
+        position: QuayPosition,
+        container: SandboxContainer
+    ) -> Int? {
+        guard HarborGeometry.isReachableQuayPosition(position, length: container.length) else { return nil }
+        let overlapping = overlappingContainers(world: world, position: position, container: container)
+        let level: Int
+        if overlapping.isEmpty {
+            level = 0
+        } else {
+            guard isSameQuayStack(overlapping, at: position),
+                  let top = overlapping.max(by: { ($0.destinationLevel ?? 0) < ($1.destinationLevel ?? 0) }),
+                  let topLevel = top.destinationLevel else { return nil }
+            let levels = overlapping.compactMap(\.destinationLevel)
+            guard Set(levels).count == levels.count,
+                  topLevel >= 0,
+                  Set(levels) == Set(0...topLevel),
+                  topLevel + 1 < maxSpreaderLevel,
+                  canSupport(container: container, on: top) else { return nil }
+            level = topLevel + 1
+        }
+        guard !quayPositionIntersectsTruckCab(position, length: container.length, level: level) else { return nil }
+        return level
+    }
+
+    public static func validateDrop(
+        world: SandboxWorld,
+        craneID: String,
+        at position: QuayPosition
+    ) -> LoadingValidation {
+        guard let crane = world.cranes.first(where: { $0.id == craneID }) else { return .craneNotReady }
+        guard let containerID = crane.heldContainerID,
+              let container = world.containers.first(where: { $0.id == containerID && $0.location == .crane }) else {
+            return .noContainer
+        }
+        guard !crane.isSpreaderTransitioning else { return .equipmentTransitioning }
+        guard crane.spreaderLength == container.length else { return .spreaderMismatch }
+
+        if let destination = HarborDestination.allCases.first(where: {
+            isAligned(crane, x: position.x, z: position.z)
+                && isAligned(crane, with: .destination($0))
+        }) {
+            return validateDrop(world: world, craneID: craneID, destination: destination)
+        }
+        guard HarborGeometry.isReachableQuayPosition(position, length: container.length) else {
+            return .dropZoneUnavailable
+        }
+        guard let level = quayDropLevel(world: world, position: position, container: container) else {
+            let overlapping = overlappingContainers(world: world, position: position, container: container)
+            if overlapping.isEmpty,
+               quayPositionIntersectsTruckCab(position, length: container.length, level: 0) {
+                return .positionOccupied
+            }
+            if isSameQuayStack(overlapping, at: position),
+               let top = overlapping.max(by: { ($0.destinationLevel ?? 0) < ($1.destinationLevel ?? 0) }),
+               let topLevel = top.destinationLevel {
+                if !canSupport(container: container, on: top) { return .unsupportedStack }
+                if topLevel + 1 >= maxSpreaderLevel { return .destinationUnavailable }
+            }
+            return overlapping.isEmpty ? .destinationUnavailable : .positionOccupied
+        }
+        guard isAligned(crane, x: position.x, z: position.z),
+              abs(crane.spreaderLevel - Double(level)) < 0.05 else { return .craneNotReady }
+        return .valid
+    }
+
     public static func validateDrop(world: SandboxWorld, craneID: String, destination: HarborDestination) -> LoadingValidation {
         guard let crane = world.cranes.first(where: { $0.id == craneID }) else {
             return .craneNotReady
@@ -540,7 +622,7 @@ public struct SandboxWorldMutation {
         guard crane.spreaderLength == container.length else { return .spreaderMismatch }
         let stackHeight = stackHeight(world: world, destination: destination)
         guard stackHeight < maxSpreaderLevel else { return .destinationUnavailable }
-        guard canSupport(container: container, world: world, destination: destination) else { return .unsupportedStack }
+        guard destinationCanSupport(container: container, world: world, destination: destination) else { return .unsupportedStack }
         guard isAligned(crane, with: .destination(destination)),
               abs(crane.spreaderLevel - Double(stackHeight)) < 0.05 else {
             return .craneNotReady
@@ -548,9 +630,53 @@ public struct SandboxWorldMutation {
         return .valid
     }
 
-    public static func canSupport(container: SandboxContainer, world: SandboxWorld, destination: HarborDestination) -> Bool {
+    public static func destinationCanSupport(
+        container: SandboxContainer,
+        world: SandboxWorld,
+        destination: HarborDestination
+    ) -> Bool {
         guard let top = world.containers.filter({ $0.location == .destination(destination) })
             .max(by: { ($0.destinationLevel ?? 0) < ($1.destinationLevel ?? 0) }) else { return true }
-        return !(top.length == .twentyFeet && container.length == .fortyFeet)
+        return canSupport(container: container, on: top)
+    }
+
+    public static func canSupport(container: SandboxContainer, on top: SandboxContainer) -> Bool {
+        !(top.length == .twentyFeet && container.length == .fortyFeet)
+    }
+
+    private static func overlappingContainers(
+        world: SandboxWorld,
+        position: QuayPosition,
+        container: SandboxContainer
+    ) -> [SandboxContainer] {
+        world.containers.filter { other in
+            guard other.id != container.id, let box = HarborGeometry.containerBox(other) else { return false }
+            let size = HarborGeometry.containerSize(container.length)
+            return abs(position.x - box.center.x) < (size.x + box.size.x) / 2 - 0.00001
+                && abs(position.z - box.center.z) < (size.z + box.size.z) / 2 - 0.00001
+        }
+    }
+
+    private static func quayPositionIntersectsTruckCab(
+        _ position: QuayPosition,
+        length: ContainerLength,
+        level: Int
+    ) -> Bool {
+        let candidate = HarborBox(
+            center: [
+                position.x,
+                HarborGeometry.containerBaseY + Double(level) * HarborGeometry.levelHeight,
+                position.z
+            ],
+            size: HarborGeometry.containerSize(length)
+        )
+        return HarborGeometry.truckCab.intersects(candidate)
+    }
+
+    private static func isSameQuayStack(_ containers: [SandboxContainer], at position: QuayPosition) -> Bool {
+        !containers.isEmpty && containers.allSatisfy { container in
+            guard case .quay = container.location, let point = container.location.position else { return false }
+            return abs(position.x - point.x) <= 0.05 && abs(position.z - point.z) <= 0.05
+        }
     }
 }

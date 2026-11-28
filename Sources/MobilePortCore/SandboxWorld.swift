@@ -68,19 +68,29 @@ public enum CraneDirection: Sendable {
     case left, right, forward, backward, up, down
 }
 
+public enum ContainerLength: Int, Codable, CaseIterable, Sendable {
+    case twentyFeet = 20
+    case fortyFeet = 40
+
+    public var title: String { "\(rawValue)ft" }
+    public var worldLength: Double { Double(rawValue) / 20 }
+}
+
 public struct SandboxContainer: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
     public let source: HarborSource
     public var location: SandboxLocation
     public var loadingStatus: String
     public var destinationLevel: Int?
+    public let length: ContainerLength
 
-    public init(id: UUID = UUID(), source: HarborSource, location: SandboxLocation) {
+    public init(id: UUID = UUID(), source: HarborSource, location: SandboxLocation, length: ContainerLength = .twentyFeet) {
         self.id = id
         self.source = source
         self.location = location
         self.loadingStatus = "Beschikbaar"
         self.destinationLevel = nil
+        self.length = length
     }
 }
 
@@ -95,6 +105,7 @@ public struct SandboxCrane: Identifiable, Codable, Equatable, Sendable {
     public var damage: Int
     public var contactObstacleIDs: [String]
     public var lastCollisionObstacleID: String?
+    public var spreaderLength: ContainerLength
 
     public var needsRepair: Bool { damage >= 3 }
 
@@ -109,6 +120,7 @@ public struct SandboxCrane: Identifiable, Codable, Equatable, Sendable {
         self.damage = 0
         self.contactObstacleIDs = []
         self.lastCollisionObstacleID = nil
+        self.spreaderLength = .twentyFeet
     }
 }
 
@@ -135,9 +147,13 @@ public struct HarborBox: Sendable {
 }
 
 public enum HarborGeometry {
-    public static let containerSize = SIMD3<Double>(1, 0.55, 0.55)
-    public static let spreaderSize = SIMD3<Double>(1, 0.08, 0.55)
-    public static let truckCab = HarborBox(center: [4.15, 0.53, 1.5], size: [0.65, 0.6, 0.7])
+    public static func containerSize(_ length: ContainerLength) -> SIMD3<Double> {
+        [length.worldLength, 0.55, 0.55]
+    }
+    public static func spreaderSize(_ length: ContainerLength) -> SIMD3<Double> {
+        [length.worldLength, 0.08, 0.55]
+    }
+    public static let truckCab = HarborBox(center: [4.6, 0.53, 1.5], size: [0.65, 0.6, 0.7])
     public static let containerBaseY = 0.505
     public static let levelHeight = 0.55
 
@@ -145,16 +161,16 @@ public enum HarborGeometry {
         guard let point = container.location.position else { return nil }
         return HarborBox(
             center: [point.x, containerBaseY + Double(container.destinationLevel ?? 0) * levelHeight, point.z],
-            size: containerSize
+            size: containerSize(container.length)
         )
     }
 
     public static func spreaderBox(_ crane: SandboxCrane) -> HarborBox {
-        HarborBox(center: [crane.positionX, containerBaseY + crane.spreaderLevel * levelHeight + 0.315, crane.positionZ], size: spreaderSize)
+        HarborBox(center: [crane.positionX, containerBaseY + crane.spreaderLevel * levelHeight + 0.315, crane.positionZ], size: spreaderSize(crane.spreaderLength))
     }
 
     public static func heldContainerBox(_ crane: SandboxCrane) -> HarborBox {
-        HarborBox(center: [crane.positionX, containerBaseY + crane.spreaderLevel * levelHeight, crane.positionZ], size: containerSize)
+        HarborBox(center: [crane.positionX, containerBaseY + crane.spreaderLevel * levelHeight, crane.positionZ], size: containerSize(crane.spreaderLength))
     }
 }
 
@@ -277,7 +293,7 @@ public struct SandboxWorld: Codable, Equatable, Sendable {
         containers = [
             SandboxContainer(source: .barge, location: .source(.barge)),
             SandboxContainer(source: .shortsea, location: .source(.shortsea)),
-            SandboxContainer(source: .deepsea, location: .source(.deepsea))
+            SandboxContainer(source: .deepsea, location: .source(.deepsea), length: .fortyFeet)
         ]
         deliveredCount = 0
         helpRequests = []
@@ -297,9 +313,14 @@ public struct SandboxRoute: Equatable, Sendable {
     public let destination: HarborDestination
     public let stage: Stage
     public let target: SandboxLocation
+    public let containerLength: ContainerLength
 
     public func isHorizontallyAligned(with crane: SandboxCrane) -> Bool {
         SandboxWorldMutation.isAligned(crane, with: target)
+    }
+
+    public func matchesSpreader(_ crane: SandboxCrane) -> Bool {
+        crane.spreaderLength == containerLength
     }
 
     public static func active(in world: SandboxWorld, containerID: UUID?, destination: HarborDestination?) -> SandboxRoute? {
@@ -316,7 +337,7 @@ public struct SandboxRoute: Equatable, Sendable {
             target = .destination(destination)
         default: return nil
         }
-        return SandboxRoute(containerID: containerID, source: container.source, destination: destination, stage: stage, target: target)
+        return SandboxRoute(containerID: containerID, source: container.source, destination: destination, stage: stage, target: target, containerLength: container.length)
     }
 }
 
@@ -325,6 +346,8 @@ public enum LoadingValidation: Equatable, Sendable {
     case noContainer
     case craneNotReady
     case destinationUnavailable
+    case spreaderMismatch
+    case unsupportedStack
 }
 
 public struct SandboxWorldMutation {
@@ -350,15 +373,23 @@ public struct SandboxWorldMutation {
             return .craneNotReady
         }
         guard let containerID = crane.heldContainerID,
-              world.containers.contains(where: { $0.id == containerID && $0.location == .crane }) else {
+              let container = world.containers.first(where: { $0.id == containerID && $0.location == .crane }) else {
             return .noContainer
         }
+        guard crane.spreaderLength == container.length else { return .spreaderMismatch }
         let stackHeight = stackHeight(world: world, destination: destination)
         guard stackHeight < maxSpreaderLevel else { return .destinationUnavailable }
+        guard canSupport(container: container, world: world, destination: destination) else { return .unsupportedStack }
         guard isAligned(crane, with: .destination(destination)),
               abs(crane.spreaderLevel - Double(stackHeight)) < 0.05 else {
             return .craneNotReady
         }
         return .valid
+    }
+
+    public static func canSupport(container: SandboxContainer, world: SandboxWorld, destination: HarborDestination) -> Bool {
+        guard let top = world.containers.filter({ $0.location == .destination(destination) })
+            .max(by: { ($0.destinationLevel ?? 0) < ($1.destinationLevel ?? 0) }) else { return true }
+        return top.length.rawValue >= container.length.rawValue
     }
 }

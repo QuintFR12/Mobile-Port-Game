@@ -56,7 +56,7 @@ final class SandboxViewModel: ObservableObject {
         }
         refresh()
         chooseNextContainer()
-        statusMessage = "Volg de pijl naar de container. Groen betekent: horizontaal boven het doel."
+        statusMessage = "Volg de pijl. Groen betekent: horizontaal boven het doel met passend spreaderformaat."
     }
 
     var playerID: String? { room?.world.players.first?.id }
@@ -95,10 +95,27 @@ final class SandboxViewModel: ObservableObject {
         statusMessage = "Kraan gerepareerd. Laat de bediening los voor je verdergaat."
     }
 
+    func toggleSpreaderLength() {
+        guard let playerID, let crane else { return }
+        let length: ContainerLength = crane.spreaderLength == .twentyFeet ? .fortyFeet : .twentyFeet
+        guard session.setSpreaderLength(craneID: crane.id, playerID: playerID, length: length) else {
+            statusMessage = crane.heldContainerID != nil
+                ? "Ontgrendel de container voordat je de spreaderlengte verandert."
+                : "Spreader niet versteld. Repareer de kraan of maak ruimte rond de spreader."
+            return
+        }
+        refresh()
+        statusMessage = "Spreader ingesteld op \(length.title)."
+    }
+
     func lift() {
         guard let playerID, let container = selectedContainer,
               session.liftContainer(craneID: "kraan-1", playerID: playerID, containerID: container.id) else {
-            statusMessage = "Zet de spreader boven de gekozen container en zak tot hoogte 0."
+            if let container = selectedContainer, crane?.spreaderLength != container.length {
+                statusMessage = "Deze container is \(container.length.title). Stel de spreader in op \(container.length.title)."
+            } else {
+                statusMessage = "Zet de spreader boven de gekozen container en zak tot hoogte 0."
+            }
             return
         }
         refresh()
@@ -136,6 +153,9 @@ final class SandboxViewModel: ObservableObject {
             if let destination = selectedDestination, let world = room?.world,
                SandboxWorldMutation.stackHeight(world: world, destination: destination) >= SandboxWorldMutation.maxSpreaderLevel {
                 statusMessage = "Bestemming is vol. Kies een andere bestemming."
+            } else if let destination = selectedDestination, let world = room?.world, let container = selectedContainer,
+                      !SandboxWorldMutation.canSupport(container: container, world: world, destination: destination) {
+                statusMessage = "Een 40ft-container kan niet op een 20ft-container. Kies een andere bestemming."
             } else {
                 statusMessage = "Zet de container boven de gekozen bestemming en zak tot de loshoogte."
             }
@@ -149,10 +169,10 @@ final class SandboxViewModel: ObservableObject {
     }
 
     private func chooseNextContainer() {
-        let next = room?.world.containers.first {
+        let next = room?.world.containers.filter {
             if case .source = $0.location { return true }
             return false
-        }
+        }.max { $0.length.rawValue < $1.length.rawValue }
         selectedContainerID = next?.id
         selectedDestination = next.map { SandboxWorldMutation.suggestedDestination(for: $0.source) }
     }
@@ -336,7 +356,7 @@ struct SandboxWorldView: View {
     @ViewBuilder
     private var ipadAssignmentChoices: some View {
         if let container = model.selectedContainer, let destination = model.selectedDestination {
-            Text("\(container.source.title) → \(destination.title)")
+            Text("\(container.source.title) \(container.length.title) → \(destination.title)")
                 .font(.headline)
                 .foregroundStyle(.white)
         } else {
@@ -347,7 +367,7 @@ struct SandboxWorldView: View {
                 if case .source = $0.location { return true }
                 return false
             }) { container in
-                Button("Container: \(container.source.title)") { model.selectContainer(container) }
+                Button("Container: \(container.source.title) \(container.length.title)") { model.selectContainer(container) }
             }
         } label: {
             Label("Container kiezen", systemImage: "shippingbox")
@@ -380,6 +400,11 @@ struct SandboxWorldView: View {
                         Label("Schade \(crane.damage)/3", systemImage: "wrench.and.screwdriver")
                             .foregroundStyle(crane.damage > 0 ? .orange : .white)
                     }
+                }
+                .frame(height: 44)
+                HStack {
+                    Spacer()
+                    spreaderLengthButton(crane: crane)
                     Button(crane.heldContainerID == nil ? "Vergrendel container" : "Ontgrendel container") {
                         if crane.heldContainerID == nil { model.lift() } else { model.lower() }
                     }
@@ -399,7 +424,7 @@ struct SandboxWorldView: View {
                     .accessibilityAction(named: "Omhoog") { model.move(x: 0, z: 0, height: 1, seconds: 0.25) }
                     .accessibilityAction(named: "Omlaag") { model.move(x: 0, z: 0, height: -1, seconds: 0.25) }
             } else {
-                Color.clear.frame(height: 190)
+                Color.clear.frame(height: 240)
             }
         }
     }
@@ -496,8 +521,8 @@ struct SandboxWorldView: View {
                         return false
                     }) { container in
                         Button(model.selectedContainerID == container.id
-                               ? "Gekozen: \(container.source.title)"
-                               : "Container: \(container.source.title)") {
+                               ? "Gekozen: \(container.source.title) \(container.length.title)"
+                               : "Container: \(container.source.title) \(container.length.title)") {
                             model.selectContainer(container)
                         }
                         .buttonStyle(.bordered)
@@ -521,7 +546,7 @@ struct SandboxWorldView: View {
 
     private func assignmentControls(container: SandboxContainer, destination: HarborDestination) -> some View {
         VStack(spacing: 8) {
-            Text("Opdracht: container \(container.source.title) → \(destination.title)")
+            Text("Opdracht: container \(container.source.title) \(container.length.title) → \(destination.title)")
                 .font(.headline)
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
@@ -554,6 +579,10 @@ struct SandboxWorldView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 48)
+            HStack {
+                Spacer()
+                spreaderLengthButton(crane: crane)
+            }
             CraneTouchControls(input: $input, reset: resetInput)
                 .frame(width: min(390, max(295, availableWidth - 24)),
                        height: min(152, max(118, (availableWidth - 24) * 0.4)))
@@ -572,6 +601,16 @@ struct SandboxWorldView: View {
             .controlSize(.large)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func spreaderLengthButton(crane: SandboxCrane) -> some View {
+        Button(crane.spreaderLength == .twentyFeet ? "Spreader: 20ft → 40ft" : "Spreader: 40ft → 20ft") {
+            model.toggleSpreaderLength()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .disabled(crane.heldContainerID != nil || crane.needsRepair)
+        .accessibilityLabel("Spreader \(crane.spreaderLength.title). \(crane.spreaderLength == .twentyFeet ? "Uitschuiven naar 40ft" : "Inschuiven naar 20ft")")
     }
 
     private var dashboardAndHelp: some View {
@@ -624,7 +663,8 @@ struct SandboxWorldView: View {
             return "Haven"
         }
         let target = route.stage == .collect ? "container" : "bestemming"
-        return "Haven. Pijl naar \(target), \(route.isHorizontallyAligned(with: crane) ? "groen, horizontaal uitgelijnd" : "geel, nog niet uitgelijnd")."
+        let ready = route.isHorizontallyAligned(with: crane) && route.matchesSpreader(crane)
+        return "Haven. Pijl naar \(target) \(route.containerLength.title), \(ready ? "groen, horizontaal uitgelijnd en passend formaat" : "geel, controleer positie en spreaderformaat")."
     }
 
     @ViewBuilder
@@ -852,7 +892,8 @@ struct HarborScene: View {
             let cranePosition = world.cranes.first?.positionX ?? 0
             let craneZ = world.cranes.first?.positionZ ?? -1
             let level = world.cranes.first?.spreaderLevel ?? 3
-            worldEntity.addChild(HarborScene.makeCrane(positionX: Float(cranePosition), positionZ: Float(craneZ), level: level))
+            let length = world.cranes.first?.spreaderLength ?? .twentyFeet
+            worldEntity.addChild(HarborScene.makeCrane(positionX: Float(cranePosition), positionZ: Float(craneZ), level: level, length: length))
             content.add(worldEntity)
         } update: { content in
             guard let worldEntity = content.entities.first(where: { $0.name == "sandbox-world" }) else { return }
@@ -863,7 +904,8 @@ struct HarborScene: View {
             let craneZ = world.cranes.first?.positionZ ?? -1
             let level = world.cranes.first?.spreaderLevel ?? 3
             if let crane = worldEntity.children.first(where: { $0.name == "live-crane" }) {
-                HarborScene.updateCrane(crane, positionX: Float(cranePosition), positionZ: Float(craneZ), level: level)
+                HarborScene.updateCrane(crane, positionX: Float(cranePosition), positionZ: Float(craneZ), level: level,
+                                        length: world.cranes.first?.spreaderLength ?? .twentyFeet)
             }
 
             for container in world.containers {
@@ -884,7 +926,7 @@ struct HarborScene: View {
                     entity = existing
                     entity.position = position
                 } else {
-                    entity = HarborScene.makeBox(SIMD3<Float>(HarborGeometry.containerSize), position, HarborScene.containerColor(container.source))
+                    entity = HarborScene.makeBox(SIMD3<Float>(HarborGeometry.containerSize(container.length)), position, HarborScene.containerColor(container.source))
                     entity.name = name
                     worldEntity.addChild(entity)
                 }
@@ -901,7 +943,7 @@ struct HarborScene: View {
                 markerPosition = [Float(point.x), height, Float(point.z)]
             }
             let aligned = world.cranes.first.map { crane in
-                route?.isHorizontallyAligned(with: crane) ?? false
+                (route?.isHorizontallyAligned(with: crane) ?? false) && (route?.matchesSpreader(crane) ?? false)
             } ?? false
             HarborScene.updateMarker(in: worldEntity, position: markerPosition, aligned: aligned)
         }
@@ -973,7 +1015,7 @@ struct HarborScene: View {
         return marker
     }
 
-    static func makeCrane(positionX: Float, positionZ: Float, level: Double) -> Entity {
+    static func makeCrane(positionX: Float, positionZ: Float, level: Double, length: ContainerLength) -> Entity {
         let crane = Entity()
         crane.name = "live-crane"
         crane.position = [positionX, 0, 0]
@@ -1067,12 +1109,18 @@ struct HarborScene: View {
         let cable = makeBox([0.05, 1, 0.05], [0, 0, 0], .lightGray)
         cable.name = "cable"
         crane.addChild(cable)
-        let spreader = makeBox(SIMD3<Float>(HarborGeometry.spreaderSize), [0, 0, 0], yellow)
+        let spreader = Entity()
         spreader.name = "spreader"
-        spreader.addChild(makeBox([0.10, 0.16, 0.12], [-0.43, -0.02, 0], shadowSteel))
-        spreader.addChild(makeBox([0.10, 0.16, 0.12], [0.43, -0.02, 0], shadowSteel))
+        let body = makeBox(SIMD3<Float>(HarborGeometry.spreaderSize(.twentyFeet)), [0, 0, 0], yellow)
+        body.name = "spreader-body"
+        spreader.addChild(body)
+        for (name, x) in [("spreader-left-lock", -0.43 as Float), ("spreader-right-lock", 0.43)] {
+            let lock = makeBox([0.10, 0.08, 0.12], [x, 0, 0], shadowSteel)
+            lock.name = name
+            spreader.addChild(lock)
+        }
         crane.addChild(spreader)
-        updateCrane(crane, positionX: positionX, positionZ: positionZ, level: level)
+        updateCrane(crane, positionX: positionX, positionZ: positionZ, level: level, length: length)
         return crane
     }
 
@@ -1084,7 +1132,7 @@ struct HarborScene: View {
         return beam
     }
 
-    static func updateCrane(_ crane: Entity, positionX: Float, positionZ: Float, level: Double) {
+    static func updateCrane(_ crane: Entity, positionX: Float, positionZ: Float, level: Double, length: ContainerLength) {
         crane.position.x = positionX
         let spreaderY = Float(HarborGeometry.containerBaseY + level * HarborGeometry.levelHeight + 0.315)
         let cableLength = 2.8 - spreaderY
@@ -1095,7 +1143,13 @@ struct HarborScene: View {
             cable.position = [0, spreaderY + cableLength / 2, positionZ]
             cable.scale.y = cableLength
         }
-        crane.children.first(where: { $0.name == "spreader" })?.position = [0, spreaderY, positionZ]
+        if let spreader = crane.children.first(where: { $0.name == "spreader" }) {
+            spreader.position = [0, spreaderY, positionZ]
+            spreader.children.first(where: { $0.name == "spreader-body" })?.scale.x = Float(length.worldLength)
+            let endX = Float(length.worldLength / 2 - 0.07)
+            spreader.children.first(where: { $0.name == "spreader-left-lock" })?.position.x = -endX
+            spreader.children.first(where: { $0.name == "spreader-right-lock" })?.position.x = endX
+        }
     }
 
     static func sourceColor(_ source: HarborSource) -> UIColor {

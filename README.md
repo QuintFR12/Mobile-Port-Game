@@ -68,14 +68,16 @@ Geteste onderwerpen: containers en lift/drops, room-capaciteit, matchmaking, hul
 ## Handmatige test
 
 1. De app opent automatisch een lokale kamer. Kies **Neem kraan in gebruik**.
-2. De voorgestelde opdracht en pijl wijzen de container aan. Je mag een andere container en bestemming kiezen. De pijl is geel zolang je nog moet sturen en groen als de spreader horizontaal boven het doel staat.
+2. De voorgestelde opdracht en pijl wijzen de container aan. Je mag een andere container en bestemming kiezen. De pijl is geel zolang je nog moet sturen of het spreaderformaat niet klopt, en groen als de spreader horizontaal boven het doel staat met het passende formaat.
 3. Houd de thumbstick vast: links/rechts verplaatst de kraan, voor/achter de spreader. De uitslag bepaalt de snelheid; loslaten stopt de beweging. **Omhoog** en **Omlaag** kunnen tegelijkertijd met de stick worden vastgehouden. Laat de spreader zakken en kies **Vergrendel container**. Alleen de container beweegt, niet het schip.
 4. Na het vergrendelen wijst dezelfde pijl naar de bestemming. Stuur tot de pijl groen is, laat de spreader zakken tot op de bestemming of bovenste container en kies **Ontgrendel container**.
 5. Herhaal met een volgende container. Met **Vraag hulp** kun je maximaal twee tijdelijke hulpverzoeken plaatsen.
 
 Op iPad heeft de haven een eigen vlak tussen de score-/opdrachtbalk en de bediening. Kies een container of bestemming via de keuzemenu's bovenin. De thumbstick staat linksonder en de hoogteknoppen rechtsonder; de camerastand past zich aan het beschikbare vlak aan. Op iPhone blijft de bediening onder de haven staan. Verticaal scrollen is alleen actief wanneer de inhoud niet op het scherm past.
 
-Groen bevestigt alleen de horizontale positie; vergrendelen en lossen vereisen ook de juiste hoogte. De route is een voorstel, geen verplichte bestemming. Maximaal drie containers kunnen per bestemming worden gestapeld. De containerkleuren verwijzen naar het bronschip.
+Groen bevestigt de horizontale positie en het passende spreaderformaat; vergrendelen en lossen vereisen ook de juiste hoogte. De route is een voorstel, geen verplichte bestemming. Maximaal drie containers kunnen per bestemming worden gestapeld. De containerkleuren verwijzen naar het bronschip.
+
+De startwereld bevat 20ft-containers bij barge/shortsea en een 40ft-container bij deepsea. De voorgestelde volgorde begint bij 40ft zodat een passende onderste container beschikbaar blijft. Het formaat staat bij de opdracht en containerkeuze. Met **Spreader: 20ft → 40ft** rechts bij de bediening wordt de spreader daadwerkelijk twee keer zo lang; de omgekeerde knop schuift hem weer in. Verstellen kan alleen zonder vastgehouden container, met een werkende kraan en voldoende vrije ruimte. Een 40ft-container kan niet bovenop een 20ft-container worden geplaatst; een lege bestemming of een 40ft-ondersteuning is wel geschikt. Bij handmatig afwijken van de volgorde moet je een passende bestemming vrijhouden.
 
 De spreader en een vastgehouden container botsen met andere containers en de zichtbare vrachtwagencabine. De beweging stopt bij contact; herhaald aandrukken tegen hetzelfde obstakel telt niet telkens opnieuw als schade. Bij drie botsingen is de kraan geblokkeerd totdat de eigenaar **Repareer kraan (gratis)** kiest. Laat daarna de bediening los voordat je verdergaat. Scheepsblokken, kraanconstructie en andere decoratie zijn nog geen botsingsobjecten. Meldingen verschijnen tijdelijk boven de haven zonder de bediening te verschuiven.
 

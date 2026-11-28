@@ -113,6 +113,7 @@ final class SandboxWorldTests: XCTestCase {
         world.cranes[0].positionX = 3
         world.cranes[0].positionZ = 1.5
         world.cranes[0].spreaderLevel = 0
+        world.cranes[0].spreaderLength = .fortyFeet
         session.updateWorld(world)
 
         for expectedDamage in 1...3 {
@@ -120,7 +121,7 @@ final class SandboxWorldTests: XCTestCase {
             var snapshot = session.roomSnapshot()!
             XCTAssertEqual(snapshot.world.cranes[0].damage, expectedDamage)
             XCTAssertEqual(snapshot.world.metrics.incidents, expectedDamage)
-            XCTAssertLessThanOrEqual(snapshot.world.cranes[0].positionX, 3.32501)
+            XCTAssertLessThanOrEqual(snapshot.world.cranes[0].positionX, 3.27501)
             for _ in 0..<4 {
                 _ = session.moveCrane(craneID: "kraan-1", playerID: owner, x: 1, z: 0, height: 0, seconds: 0.5)
             }
@@ -174,6 +175,7 @@ final class SandboxWorldTests: XCTestCase {
         world.cranes[0].positionX = 3.4
         world.cranes[0].positionZ = 1.5
         world.cranes[0].spreaderLevel = 0
+        world.cranes[0].spreaderLength = .fortyFeet
         session.updateWorld(world)
         XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, direction: .left))
         XCTAssertEqual(session.roomSnapshot()!.world.cranes[0].damage, 0)
@@ -185,14 +187,163 @@ final class SandboxWorldTests: XCTestCase {
         let player = room.world.players[0].id
         XCTAssertTrue(session.claimCrane(playerID: player))
         var world = session.roomSnapshot()!.world
-        world.cranes[0].positionX = 3.32
+        world.cranes[0].positionX = 3.27
         world.cranes[0].positionZ = 1.5
         world.cranes[0].spreaderLevel = 0
+        world.cranes[0].spreaderLength = .fortyFeet
         session.updateWorld(world)
         XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, x: 1, z: 0, height: 1, seconds: 0.25))
         let crane = session.roomSnapshot()!.world.cranes[0]
         XCTAssertGreaterThan(crane.spreaderLevel, 0.4)
         XCTAssertEqual(crane.damage, 1)
+    }
+
+    func testFortyFootContainerNeedsMatchingSpreaderAndDeliversToBothDestinations() {
+        for destination in HarborDestination.allCases {
+            let session = InProcessSandboxSession()
+            let room = session.joinOrCreate(playerName: "A")
+            let player = room.world.players[0].id
+            let container = room.world.containers[2]
+            XCTAssertEqual(container.length, .fortyFeet)
+            XCTAssertTrue(session.claimCrane(playerID: player))
+            var world = session.roomSnapshot()!.world
+            world.cranes[0].positionX = 3.5
+            world.cranes[0].positionZ = -4
+            world.cranes[0].spreaderLevel = 0
+            session.updateWorld(world)
+            let route = SandboxRoute.active(in: world, containerID: container.id, destination: destination)!
+            XCTAssertTrue(route.isHorizontallyAligned(with: world.cranes[0]))
+            XCTAssertFalse(route.matchesSpreader(world.cranes[0]))
+            XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: container.id))
+            XCTAssertTrue(session.setSpreaderLength(craneID: "kraan-1", playerID: player, length: .fortyFeet))
+            XCTAssertTrue(route.matchesSpreader(session.roomSnapshot()!.world.cranes[0]))
+            XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: container.id))
+            XCTAssertFalse(session.setSpreaderLength(craneID: "kraan-1", playerID: player, length: .twentyFeet))
+            move(session, player, .up, 3)
+            move(session, player, .left, destination == .train ? 13 : 1)
+            move(session, player, .backward, 11)
+            move(session, player, .down, 3)
+            XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: destination))
+            let delivered = session.roomSnapshot()!.world
+            XCTAssertEqual(delivered.containers[2].length, .fortyFeet)
+            XCTAssertEqual(delivered.containers[2].location, .destination(destination))
+            XCTAssertEqual(delivered.metrics.incidents, 0)
+            XCTAssertTrue(session.setSpreaderLength(craneID: "kraan-1", playerID: player, length: .twentyFeet))
+        }
+    }
+
+    func testMixedLengthsCanBeDeliveredAndStackedWithoutDamage() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        for (index, destination, landingLevel) in [
+            (2, HarborDestination.train, 0),
+            (0, .train, 1),
+            (1, .truck, 0)
+        ] {
+            var world = session.roomSnapshot()!.world
+            let container = world.containers[index]
+            if world.cranes[0].spreaderLength != container.length {
+                XCTAssertTrue(session.setSpreaderLength(craneID: "kraan-1", playerID: player, length: container.length))
+            }
+            world = session.roomSnapshot()!.world
+            let source = container.location.position!
+            world.cranes[0].positionX = source.x
+            world.cranes[0].positionZ = source.z
+            world.cranes[0].spreaderLevel = 0
+            world.cranes[0].phase = .selected
+            session.updateWorld(world)
+            XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: container.id))
+            move(session, player, .up, 3)
+            let delta = SandboxLocation.destination(destination).position!.x - source.x
+            move(session, player, delta < 0 ? .left : .right, Int(abs(delta) * 2))
+            move(session, player, .backward, 11)
+            move(session, player, .down, 3 - landingLevel)
+            XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: destination))
+        }
+        let result = session.roomSnapshot()!.world
+        XCTAssertEqual(result.metrics.throughput, 3)
+        XCTAssertEqual(result.cranes[0].damage, 0)
+    }
+
+    func testExtensionRespectsOwnerRepairAndObstacles() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        let other = session.join(roomID: room.id, playerName: "B")!.world.players[1].id
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        XCTAssertFalse(session.setSpreaderLength(craneID: "kraan-1", playerID: other, length: .fortyFeet))
+        var world = session.roomSnapshot()!.world
+        world.cranes[0].positionX = 3.4
+        world.cranes[0].positionZ = 1.5
+        world.cranes[0].spreaderLevel = 0
+        session.updateWorld(world)
+        XCTAssertFalse(session.setSpreaderLength(craneID: "kraan-1", playerID: player, length: .fortyFeet))
+        XCTAssertEqual(session.roomSnapshot()!.world.cranes[0].spreaderLength, .twentyFeet)
+        XCTAssertEqual(session.roomSnapshot()!.world.metrics.incidents, 0)
+        move(session, player, .up, 1)
+        XCTAssertTrue(session.setSpreaderLength(craneID: "kraan-1", playerID: player, length: .fortyFeet))
+        world = session.roomSnapshot()!.world
+        world.cranes[0].damage = 3
+        session.updateWorld(world)
+        XCTAssertFalse(session.setSpreaderLength(craneID: "kraan-1", playerID: player, length: .twentyFeet))
+    }
+
+    func testExtendedSpreaderCannotLiftTwentyFootContainer() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        move(session, player, .forward, 6)
+        move(session, player, .down, 3)
+        XCTAssertTrue(session.setSpreaderLength(craneID: "kraan-1", playerID: player, length: .fortyFeet))
+        XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: room.world.containers[1].id))
+        XCTAssertTrue(session.setSpreaderLength(craneID: "kraan-1", playerID: player, length: .twentyFeet))
+        XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: room.world.containers[1].id))
+    }
+
+    func testFortyFootLoadUsesItsFullWidthForCollisions() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        var world = session.roomSnapshot()!.world
+        world.cranes[0].positionX = -1.8
+        world.cranes[0].positionZ = -4
+        world.cranes[0].spreaderLevel = 0
+        world.cranes[0].spreaderLength = .fortyFeet
+        world.cranes[0].heldContainerID = world.containers[2].id
+        world.containers[2].location = .crane
+        session.updateWorld(world)
+        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, x: 1, z: 0, height: 0, seconds: 0.5))
+        let crane = session.roomSnapshot()!.world.cranes[0]
+        XCTAssertLessThanOrEqual(crane.positionX, -1.49999)
+        XCTAssertEqual(crane.damage, 1)
+    }
+
+    func testFortyFootContainerCannotLandOnTwentyFootSupportOrWrongSpreader() {
+        var world = SandboxWorld()
+        world.containers[0].location = .destination(.train)
+        world.containers[0].destinationLevel = 0
+        world.containers[2].location = .crane
+        world.cranes[0].heldContainerID = world.containers[2].id
+        world.cranes[0].spreaderLength = .fortyFeet
+        world.cranes[0].positionX = -3
+        world.cranes[0].positionZ = 1.5
+        world.cranes[0].spreaderLevel = 1
+        XCTAssertEqual(SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", destination: .train), .unsupportedStack)
+        world.containers[0].location = .source(.barge)
+        world.cranes[0].spreaderLevel = 0
+        XCTAssertEqual(SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", destination: .train), .valid)
+        world.cranes[0].spreaderLength = .twentyFeet
+        XCTAssertEqual(SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", destination: .train), .spreaderMismatch)
+        world.containers[0] = SandboxContainer(source: .barge, location: .destination(.train), length: .fortyFeet)
+        world.containers[0].destinationLevel = 0
+        world.containers[2] = SandboxContainer(source: .deepsea, location: .crane)
+        world.cranes[0].heldContainerID = world.containers[2].id
+        world.cranes[0].spreaderLevel = 1
+        XCTAssertEqual(SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", destination: .train), .valid)
     }
 
     func testRouteFollowsContainerAndEndsOnDelivery() {

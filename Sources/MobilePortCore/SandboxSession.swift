@@ -211,6 +211,20 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         return true
     }
 
+    public func setSpreaderLength(craneID: String, playerID: String, length: ContainerLength) -> Bool {
+        guard let activeRoomID, var room = rooms[activeRoomID],
+              let index = room.world.cranes.firstIndex(where: { $0.id == craneID }) else { return false }
+        let previous = room.world.cranes[index]
+        guard previous.ownerPlayerID == playerID, !previous.needsRepair,
+              previous.heldContainerID == nil, previous.spreaderLength != length else { return false }
+        var next = previous
+        next.spreaderLength = length
+        guard collisionObstacle(world: room.world, from: previous, to: next) == nil else { return false }
+        room.world.cranes[index] = next
+        rooms[activeRoomID] = room
+        return true
+    }
+
     public func liftContainer(craneID: String, playerID: String, containerID: UUID) -> Bool {
         guard let activeRoomID, var room = rooms[activeRoomID] else { return false }
         guard var crane = room.world.cranes.first(where: { $0.id == craneID }),
@@ -220,6 +234,7 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
               crane.heldContainerID == nil,
               var container = room.world.containers.first(where: { $0.id == containerID }),
               case .source = container.location,
+              crane.spreaderLength == container.length,
               SandboxWorldMutation.isAligned(crane, with: container.location),
               crane.spreaderLevel < 0.05 else { return false }
         crane.phase = .lifting

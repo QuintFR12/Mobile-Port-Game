@@ -7,7 +7,7 @@ public enum HarborSource: String, Codable, Sendable, CaseIterable {
 
     public var title: String {
         switch self {
-        case .barge: return "Barge"
+        case .barge: return "Binnenvaart"
         case .shortsea: return "Shortsea"
         case .deepsea: return "Deepsea"
         }
@@ -82,19 +82,52 @@ public enum ContainerLength: Int, Codable, CaseIterable, Sendable {
     public var worldLength: Double { Double(rawValue) / 20 }
 }
 
+public struct BargePosition: Codable, Equatable, Sendable {
+    public let row: Int
+    public let slot: Int
+    public let layer: Int
+
+    public init(row: Int, slot: Int, layer: Int) {
+        self.row = row
+        self.slot = slot
+        self.layer = layer
+    }
+
+    public func fits(_ length: ContainerLength) -> Bool {
+        (1...4).contains(row) && (1...6).contains(layer)
+            && slot >= 1 && slot + length.rawValue / 20 - 1 <= 15
+    }
+
+    public func occupies(slot: Int, length: ContainerLength) -> Bool {
+        slot >= self.slot && slot < self.slot + length.rawValue / 20
+    }
+
+    public func scenePosition(length: ContainerLength) -> (x: Double, z: Double) {
+        (Double(slot - 7) - 3.5 + (length == .fortyFeet ? 0.5 : 0),
+         -4 + Double(row - 1) * 0.75)
+    }
+
+    public func overlaps(_ other: BargePosition, length: ContainerLength, otherLength: ContainerLength) -> Bool {
+        row == other.row && slot < other.slot + otherLength.rawValue / 20
+            && other.slot < slot + length.rawValue / 20
+    }
+}
+
 public struct SandboxContainer: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
     public let source: HarborSource
     public let sourceSlot: Int
+    public let bargePosition: BargePosition?
     public var location: SandboxLocation
     public var loadingStatus: String
     public var destinationLevel: Int?
     public let length: ContainerLength
 
-    public init(id: UUID = UUID(), source: HarborSource, location: SandboxLocation, length: ContainerLength = .twentyFeet, sourceSlot: Int = 0) {
+    public init(id: UUID = UUID(), source: HarborSource, location: SandboxLocation, length: ContainerLength = .twentyFeet, sourceSlot: Int = 0, bargePosition: BargePosition? = nil) {
         self.id = id
         self.source = source
         self.sourceSlot = sourceSlot
+        self.bargePosition = bargePosition
         self.location = location
         self.loadingStatus = "Beschikbaar"
         self.destinationLevel = nil
@@ -102,8 +135,13 @@ public struct SandboxContainer: Identifiable, Codable, Equatable, Sendable {
     }
 
     public var sourcePosition: (x: Double, z: Double) {
-        HarborGeometry.sourcePosition(source, slot: sourceSlot)
+        if source == .barge, let position = bargePosition {
+            return position.scenePosition(length: length)
+        }
+        return HarborGeometry.sourcePosition(source, slot: sourceSlot)
     }
+
+    public var sourceLevel: Int { source == .barge ? (bargePosition?.layer ?? 1) - 1 : 0 }
 }
 
 public struct SandboxCrane: Identifiable, Codable, Equatable, Sendable {
@@ -196,7 +234,7 @@ public enum HarborGeometry {
         switch container.location {
         case .source:
             point = container.sourcePosition
-            level = 0
+            level = container.sourceLevel
         case .destination(let destination):
             guard let destinationPoint = SandboxLocation.destination(destination).position else { return nil }
             point = destinationPoint
@@ -358,17 +396,20 @@ public struct SandboxWorld: Codable, Equatable, Sendable {
     public init() {
         players = []
         cranes = [SandboxCrane(id: "kraan-1", positionX: 0)]
-        let bargeContainer = SandboxContainer(source: .barge, location: .source(.barge))
+        let bargeContainer = SandboxContainer(source: .barge, location: .source(.barge), bargePosition: BargePosition(row: 1, slot: 7, layer: 1))
         let shortseaContainer = SandboxContainer(source: .shortsea, location: .source(.shortsea))
         let deepseaFortyFoot = SandboxContainer(source: .deepsea, location: .source(.deepsea), length: .fortyFeet)
         let deepseaTwentyFoot = SandboxContainer(source: .deepsea, location: .source(.deepsea), sourceSlot: 1)
         let deepseaRemainingCargo = SandboxContainer(source: .deepsea, location: .source(.deepsea), sourceSlot: 2)
-        containers = [bargeContainer, shortseaContainer, deepseaFortyFoot, deepseaTwentyFoot, deepseaRemainingCargo]
+        let bargeLower = SandboxContainer(source: .barge, location: .source(.barge), bargePosition: BargePosition(row: 2, slot: 7, layer: 1))
+        let bargeUpper = SandboxContainer(source: .barge, location: .source(.barge), bargePosition: BargePosition(row: 2, slot: 7, layer: 2))
+        let bargeForty = SandboxContainer(source: .barge, location: .source(.barge), length: .fortyFeet, bargePosition: BargePosition(row: 3, slot: 7, layer: 1))
+        containers = [bargeContainer, shortseaContainer, deepseaFortyFoot, deepseaTwentyFoot, deepseaRemainingCargo, bargeLower, bargeUpper, bargeForty]
         deliveredCount = 0
-        unloadPlan = SandboxUnloadPlan(ship: .deepsea, containerIDs: [deepseaFortyFoot.id, deepseaTwentyFoot.id])
+        unloadPlan = SandboxUnloadPlan(ship: .barge, containerIDs: [bargeLower.id, bargeUpper.id, bargeForty.id])
         helpRequests = []
         metrics = HarborMetrics()
-        contracts = [SharedContract(title: "Losplan Deepsea", target: 2)]
+        contracts = [SharedContract(title: "Losplan binnenvaart", target: 3)]
         upgradeDecisions = [
             HarborUpgradeDecision(title: "Efficienter kraanlicht"),
             HarborUpgradeDecision(title: "Snellere treinzone")
@@ -385,6 +426,7 @@ public struct SandboxRoute: Equatable, Sendable {
     public let target: SandboxLocation
     public let containerLength: ContainerLength
     public let sourceSlot: Int
+    public let bargePosition: BargePosition?
 
     public func isHorizontallyAligned(with crane: SandboxCrane) -> Bool {
         guard let point = targetPosition else { return false }
@@ -396,7 +438,10 @@ public struct SandboxRoute: Equatable, Sendable {
     }
 
     public var targetPosition: (x: Double, z: Double)? {
-        stage == .collect ? HarborGeometry.sourcePosition(source, slot: sourceSlot) : target.position
+        if stage == .collect, source == .barge, let position = bargePosition {
+            return position.scenePosition(length: containerLength)
+        }
+        return stage == .collect ? HarborGeometry.sourcePosition(source, slot: sourceSlot) : target.position
     }
 
     public static func active(in world: SandboxWorld, containerID: UUID?, destination: HarborDestination?) -> SandboxRoute? {
@@ -413,7 +458,7 @@ public struct SandboxRoute: Equatable, Sendable {
             target = .destination(destination)
         default: return nil
         }
-        return SandboxRoute(containerID: containerID, source: container.source, destination: destination, stage: stage, target: target, containerLength: container.length, sourceSlot: container.sourceSlot)
+        return SandboxRoute(containerID: containerID, source: container.source, destination: destination, stage: stage, target: target, containerLength: container.length, sourceSlot: container.sourceSlot, bargePosition: container.bargePosition)
     }
 }
 
@@ -430,6 +475,17 @@ public enum LoadingValidation: Equatable, Sendable {
 public struct SandboxWorldMutation {
     public static let maxSpreaderLevel = 3
     public static let alignmentTolerance = 0.22
+
+    public static func isBlockedOnBarge(_ container: SandboxContainer, world: SandboxWorld) -> Bool {
+        guard container.source == .barge, case .source(.barge) = container.location,
+              let position = container.bargePosition else { return false }
+        return world.containers.contains { other in
+            guard other.id != container.id, other.source == .barge,
+                  case .source(.barge) = other.location,
+                  let above = other.bargePosition, above.layer > position.layer else { return false }
+            return position.overlaps(above, length: container.length, otherLength: other.length)
+        }
+    }
 
     public static func isAligned(_ crane: SandboxCrane, with location: SandboxLocation) -> Bool {
         guard let point = location.position else { return false }

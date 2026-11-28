@@ -259,9 +259,10 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
               !crane.isSpreaderTransitioning,
               var container = room.world.containers.first(where: { $0.id == containerID }),
               case .source = container.location,
+              !SandboxWorldMutation.isBlockedOnBarge(container, world: room.world),
               crane.spreaderLength == container.length,
               SandboxWorldMutation.isAligned(crane, x: container.sourcePosition.x, z: container.sourcePosition.z),
-              crane.spreaderLevel < 0.05 else { return false }
+              abs(crane.spreaderLevel - Double(container.sourceLevel)) < 0.05 else { return false }
         crane.phase = .lifting
         crane.heldContainerID = containerID
         container.location = .crane

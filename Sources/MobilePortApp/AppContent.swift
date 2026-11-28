@@ -94,6 +94,10 @@ final class SandboxViewModel: ObservableObject {
         guard hasCrane, crane?.heldContainerID == nil,
               remainingPlanContainers.contains(where: { $0.id == container.id }),
               case .source = container.location else { return }
+        if let room, SandboxWorldMutation.isBlockedOnBarge(container, world: room.world) {
+            statusMessage = "Er staat een container boven deze container. Los die eerst."
+            return
+        }
         selectedContainerID = container.id
         selectedDestination = SandboxWorldMutation.suggestedDestination(for: container.source)
         statusMessage = "Route voorgesteld. Je kunt ook een andere bestemming kiezen."
@@ -145,10 +149,13 @@ final class SandboxViewModel: ObservableObject {
     func lift() {
         guard let playerID, let container = selectedContainer,
               session.liftContainer(craneID: "kraan-1", playerID: playerID, containerID: container.id) else {
-            if let container = selectedContainer, crane?.spreaderLength != container.length {
+            if let container = selectedContainer, let room,
+               SandboxWorldMutation.isBlockedOnBarge(container, world: room.world) {
+                statusMessage = "Er staat een container boven deze container. Los die eerst."
+            } else if let container = selectedContainer, crane?.spreaderLength != container.length {
                 statusMessage = "Deze container is \(container.length.title). Stel de spreader in op \(container.length.title)."
             } else {
-                statusMessage = "Zet de spreader boven de gekozen container en zak tot hoogte 0."
+                statusMessage = "Zet de spreader boven de gekozen container en zak tot de bovenkant."
             }
             return
         }
@@ -230,6 +237,112 @@ struct SandboxLobbyView: View {
     }
 }
 
+private extension SandboxContainer {
+    var planLabel: String {
+        guard let position = bargePosition, source == .barge else {
+            return "\(source.title) vak \(sourceSlot + 1) · \(length.title)"
+        }
+        return "Laag \(position.layer), breedte \(position.row), positie \(position.slot) · \(length.title)"
+    }
+}
+
+private struct BargePlanView: View {
+    @ObservedObject var model: SandboxViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView(.vertical) {
+                if let room = model.room {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Voorbeeld binnenvaart · 4 breed × 15 lang × 6 lagen = 360 TEU theoretisch")
+                            .font(.headline)
+                        Text("Blauw: lossen · oranje: geblokkeerd · grijs: blijft aan boord. Een 40ft-container beslaat twee vakken.")
+                            .font(.subheadline)
+                        Text("Schematisch voorbeeld: de 3D-haven en kraan zijn nog niet ingericht voor alle posities en zes lagen.")
+                            .font(.caption)
+                        Text(model.unloadPlanProgressText)
+                        if model.crane?.heldContainerID != nil {
+                            Text("De vastgehouden container staat niet meer op het schip; voortgang telt na het lossen.")
+                                .font(.caption)
+                        }
+                        if !model.hasCrane {
+                            Text("Neem eerst de kraan in gebruik om een container te kiezen.")
+                                .font(.caption)
+                        }
+                        Text(model.statusMessage).font(.caption)
+                        ScrollView(.horizontal) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                ForEach((1...6).reversed(), id: \.self) { layer in
+                                    layerGrid(room: room, layer: layer)
+                                }
+                            }
+                        }
+                    }
+                    .padding()
+                }
+            }
+            .navigationTitle("Losplan binnenvaart")
+            .toolbar { Button("Gereed") { dismiss() } }
+        }
+    }
+
+    private func layerGrid(room: SandboxRoom, layer: Int) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Laag \(layer)\(layer == 1 ? " · bodem" : layer == 6 ? " · bovenste laag" : "")")
+                .font(.headline)
+            HStack(spacing: 2) {
+                Text("Breed").frame(width: 40)
+                ForEach(1...15, id: \.self) { slot in
+                    Text("\(slot)").frame(width: 27)
+                }
+            }
+            .font(.caption2)
+            ForEach(1...4, id: \.self) { row in
+                HStack(spacing: 2) {
+                    Text("\(row)").frame(width: 40)
+                    ForEach(1...15, id: \.self) { slot in
+                        cell(room: room, layer: layer, row: row, slot: slot)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cell(room: SandboxRoom, layer: Int, row: Int, slot: Int) -> some View {
+        let container = room.world.containers.first { container in
+            guard container.source == .barge, case .source(.barge) = container.location,
+                  let position = container.bargePosition,
+                  position.layer == layer, position.row == row else { return false }
+            return position.occupies(slot: slot, length: container.length)
+        }
+        if let container {
+            let planned = room.world.unloadPlan.containerIDs.contains(container.id)
+            let blocked = SandboxWorldMutation.isBlockedOnBarge(container, world: room.world)
+            Button {
+                if planned, model.hasCrane, model.crane?.heldContainerID == nil {
+                    model.selectContainer(container)
+                    if model.selectedContainerID == container.id { dismiss() }
+                }
+            } label: {
+                Text(container.length == .fortyFeet ? "40" : "20")
+                    .font(.caption2.bold())
+                    .frame(width: 27, height: 24)
+                    .background(planned ? (blocked ? Color.orange : Color.blue) : Color.gray)
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(container.planLabel), \(planned ? (blocked ? "lossen, geblokkeerd" : "lossen") : "blijft aan boord")")
+        } else {
+            Color.secondary.opacity(0.15)
+                .frame(width: 27, height: 24)
+                .accessibilityLabel("Leeg, laag \(layer), breedte \(row), positie \(slot)")
+        }
+    }
+}
+
 struct LobbyView: View {
     @ObservedObject var model: SandboxViewModel
 
@@ -304,6 +417,7 @@ struct SandboxWorldView: View {
     @ObservedObject var model: SandboxViewModel
     let room: SandboxRoom
     @State private var showHelp = false
+    @State private var showUnloadPlan = false
     @State private var cameraMode = HarborCameraMode.overview
     @Environment(\.scenePhase) private var scenePhase
     @State private var input = CraneTouchInput()
@@ -375,6 +489,9 @@ struct SandboxWorldView: View {
                 .navigationTitle("Behoefte melden")
             }
         }
+        .sheet(isPresented: $showUnloadPlan) {
+            BargePlanView(model: model)
+        }
     }
 
     private func ipadLayout(size: CGSize) -> some View {
@@ -421,7 +538,7 @@ struct SandboxWorldView: View {
     @ViewBuilder
     private var ipadAssignmentChoices: some View {
         if let container = model.selectedContainer, let destination = model.selectedDestination {
-            Text("\(container.source.title) vak \(container.sourceSlot + 1) \(container.length.title) → \(destination.title)")
+            Text("\(container.planLabel) → \(destination.title)")
                 .font(.headline)
                 .foregroundStyle(.white)
         } else {
@@ -429,7 +546,7 @@ struct SandboxWorldView: View {
         }
         Menu {
             ForEach(model.remainingPlanContainers) { container in
-                Button("Container: vak \(container.sourceSlot + 1), \(container.length.title)") { model.selectContainer(container) }
+                Button(container.planLabel) { model.selectContainer(container) }
             }
         } label: {
             Label("Container kiezen", systemImage: "shippingbox")
@@ -516,6 +633,8 @@ struct SandboxWorldView: View {
             Label("\(room.world.players.count)/\(room.capacity)", systemImage: "person.fill")
             Label(model.unloadPlanCompactProgress, systemImage: "shippingbox.fill")
                 .accessibilityLabel("Voortgang: \(model.unloadPlanProgressText)")
+            Button("Losplan") { showUnloadPlan = true }
+                .buttonStyle(.bordered)
         }
         .foregroundStyle(.white)
         .font(.headline)
@@ -642,8 +761,8 @@ struct SandboxWorldView: View {
                     HStack(spacing: 10) {
                         ForEach(model.remainingPlanContainers) { container in
                             Button(model.selectedContainerID == container.id
-                                   ? "Gekozen: vak \(container.sourceSlot + 1) \(container.length.title)"
-                                   : "Vak \(container.sourceSlot + 1) · \(container.length.title)") {
+                                   ? "Gekozen: \(container.planLabel)"
+                                   : container.planLabel) {
                                 model.selectContainer(container)
                             }
                             .buttonStyle(.bordered)
@@ -1017,8 +1136,8 @@ struct HarborScene: View {
 
             for (index, source) in HarborSource.allCases.enumerated() {
                 let x = Float(index) * 3.5 - 3.5
-                let centerZ: Float = source == .deepsea ? -3.25 : -4
-                let depth: Float = source == .deepsea ? 2.3 : 0.7
+                let centerZ: Float = source == .shortsea ? -4 : -3.25
+                let depth: Float = source == .shortsea ? 0.7 : 2.3
                 worldEntity.addChild(HarborScene.makeBox([2.4, 0.22, depth], [x, 0.12, centerZ], HarborScene.sourceColor(source)))
             }
 
@@ -1061,7 +1180,7 @@ struct HarborScene: View {
                 switch container.location {
                 case .source:
                     let point = container.sourcePosition
-                    position = [Float(point.x), Float(HarborGeometry.containerBaseY), Float(point.z)]
+                    position = [Float(point.x), Float(HarborGeometry.containerBaseY + Double(container.sourceLevel) * HarborGeometry.levelHeight), Float(point.z)]
                 case .crane:
                     position = [Float(cranePosition), Float(HarborGeometry.containerBaseY + level * HarborGeometry.levelHeight), Float(craneZ)]
                 case .destination:
@@ -1083,7 +1202,9 @@ struct HarborScene: View {
             if let route, let point = route.targetPosition {
                 let height: Float
                 switch route.target {
-                case .source: height = Float(HarborGeometry.containerBaseY + 0.9)
+                case .source:
+                    let sourceLevel = world.containers.first(where: { $0.id == route.containerID })?.sourceLevel ?? 0
+                    height = Float(HarborGeometry.containerBaseY + 0.9 + Double(sourceLevel) * HarborGeometry.levelHeight)
                 case .destination(let destination):
                     height = Float(HarborGeometry.containerBaseY + 0.55 + Double(SandboxWorldMutation.stackHeight(world: world, destination: destination)) * HarborGeometry.levelHeight)
                 case .crane: height = 1.0

@@ -86,24 +86,47 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         return true
     }
 
-    public func moveCrane(craneID: String, playerID: String, to location: SandboxLocation) -> Bool {
+    public func moveCrane(craneID: String, playerID: String, direction: CraneDirection) -> Bool {
         guard let activeRoomID, var room = rooms[activeRoomID],
               let index = room.world.cranes.firstIndex(where: { $0.id == craneID }),
-              room.world.cranes[index].ownerPlayerID == playerID,
-              let position = location.position else { return false }
-        let crane = room.world.cranes[index]
-        switch location {
-        case .source:
-            guard crane.heldContainerID == nil, crane.phase == .selected else { return false }
-        case .destination:
-            guard crane.heldContainerID != nil,
-                  crane.phase == .lifting || crane.phase == .moving else { return false }
-        case .crane:
-            return false
+              room.world.cranes[index].ownerPlayerID == playerID else { return false }
+        var crane = room.world.cranes[index]
+        switch direction {
+        case .left, .right, .forward, .backward:
+            guard crane.spreaderLevel == SandboxWorldMutation.maxSpreaderLevel else { return false }
+            switch direction {
+            case .left: crane.positionX -= 0.5
+            case .right: crane.positionX += 0.5
+            case .forward: crane.positionZ -= 0.5
+            case .backward: crane.positionZ += 0.5
+            default: break
+            }
+            guard (-3.5...3.5).contains(crane.positionX),
+                  (-4.0...1.5).contains(crane.positionZ) else { return false }
+            crane.phase = crane.heldContainerID == nil ? .selected : .moving
+        case .up:
+            guard crane.spreaderLevel < SandboxWorldMutation.maxSpreaderLevel else { return false }
+            crane.spreaderLevel += 1
+            crane.phase = crane.heldContainerID == nil ? .selected : .lifting
+        case .down:
+            guard crane.spreaderLevel > 0 else { return false }
+            let destination = HarborDestination.allCases.first {
+                guard let point = SandboxLocation.destination($0).position else { return false }
+                return crane.positionX == point.x && crane.positionZ == point.z
+            }
+            if crane.heldContainerID != nil {
+                guard let destination,
+                      crane.spreaderLevel > SandboxWorldMutation.stackHeight(world: room.world, destination: destination) else {
+                    return false
+                }
+            } else if let destination,
+                      crane.spreaderLevel <= SandboxWorldMutation.stackHeight(world: room.world, destination: destination) {
+                return false
+            }
+            crane.spreaderLevel -= 1
+            crane.phase = crane.heldContainerID == nil ? .selected : .lowering
         }
-        room.world.cranes[index].positionX = position.x
-        room.world.cranes[index].positionZ = position.z
-        if crane.heldContainerID != nil { room.world.cranes[index].phase = .moving }
+        room.world.cranes[index] = crane
         rooms[activeRoomID] = room
         return true
     }
@@ -117,11 +140,12 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
               var container = room.world.containers.first(where: { $0.id == containerID }),
               case .source = container.location,
               let position = container.location.position,
-              crane.positionX == position.x, crane.positionZ == position.z else { return false }
+              crane.positionX == position.x, crane.positionZ == position.z,
+              crane.spreaderLevel == 0 else { return false }
         crane.phase = .lifting
         crane.heldContainerID = containerID
         container.location = .crane
-        container.loadingStatus = "Opgetild"
+        container.loadingStatus = "Vastgepakt"
         if let craneIndex = room.world.cranes.firstIndex(where: { $0.id == craneID }) {
             room.world.cranes[craneIndex] = crane
         }
@@ -162,6 +186,7 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         crane.heldContainerID = nil
         container.location = .destination(destination)
         container.loadingStatus = "Gelost"
+        container.destinationLevel = SandboxWorldMutation.stackHeight(world: room.world, destination: destination)
         room.world.deliveredCount += 1
         room.world.metrics.throughput += 1
         room.world.metrics.energyUsed += 2

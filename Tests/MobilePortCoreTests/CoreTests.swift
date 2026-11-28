@@ -67,6 +67,12 @@ final class UserProfileTests: XCTestCase {
 }
 
 final class SandboxWorldTests: XCTestCase {
+    private func move(_ session: InProcessSandboxSession, _ player: String, _ direction: CraneDirection, _ count: Int) {
+        for _ in 0..<count {
+            XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, direction: direction))
+        }
+    }
+
     func testHelpRequestsAreCappedAtTwoPerPlayer() {
         let session = InProcessSandboxSession(capacity: 2)
         let room = session.joinOrCreate(playerName: "A")
@@ -91,9 +97,14 @@ final class SandboxWorldTests: XCTestCase {
         let playerID = room.world.players[0].id
         XCTAssertTrue(session.claimCrane(playerID: playerID))
         let container = room.world.containers[0]
-        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: playerID, to: container.location))
+        move(session, playerID, .left, 7)
+        move(session, playerID, .forward, 6)
+        move(session, playerID, .down, 3)
         XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: playerID, containerID: container.id))
-        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: playerID, to: .destination(.truck)))
+        move(session, playerID, .up, 3)
+        move(session, playerID, .right, 13)
+        move(session, playerID, .backward, 11)
+        move(session, playerID, .down, 3)
         XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: playerID, destination: .truck))
         let snapshot = session.roomSnapshot()
         XCTAssertEqual(snapshot?.world.metrics.throughput, 1)
@@ -109,11 +120,19 @@ final class SandboxWorldTests: XCTestCase {
 
         let container = room.world.containers[0]
         XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: playerID, containerID: container.id))
-        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: playerID, to: container.location))
+        move(session, playerID, .left, 7)
+        move(session, playerID, .forward, 6)
+        XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: playerID, containerID: container.id))
+        move(session, playerID, .down, 3)
         XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: playerID, containerID: container.id))
         XCTAssertTrue(session.claimCrane(playerID: playerID))
         XCTAssertFalse(session.lowerContainer(craneID: "kraan-1", playerID: playerID, destination: .truck))
-        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: playerID, to: .destination(.truck)))
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: playerID, direction: .right))
+        move(session, playerID, .up, 3)
+        move(session, playerID, .right, 13)
+        move(session, playerID, .backward, 11)
+        XCTAssertFalse(session.lowerContainer(craneID: "kraan-1", playerID: playerID, destination: .truck))
+        move(session, playerID, .down, 3)
         XCTAssertFalse(session.lowerContainer(craneID: "kraan-1", playerID: playerID, destination: .train))
         XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: playerID, destination: .truck))
 
@@ -124,7 +143,10 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertEqual(snapshot?.world.cranes[0].phase, .selected)
         XCTAssertNil(snapshot?.world.cranes[0].heldContainerID)
         let next = room.world.containers[1]
-        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: playerID, to: next.location))
+        move(session, playerID, .up, 3)
+        move(session, playerID, .left, 6)
+        move(session, playerID, .forward, 11)
+        move(session, playerID, .down, 3)
         XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: playerID, containerID: next.id))
     }
 
@@ -143,15 +165,57 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertFalse(session.claimCrane(playerID: "unknown"))
         XCTAssertTrue(session.claimCrane(playerID: owner))
         XCTAssertFalse(session.claimCrane(playerID: other))
-        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: other, to: container.location))
-        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: owner, to: container.location))
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: other, direction: .left))
+        move(session, owner, .left, 7)
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: owner, direction: .left))
+        move(session, owner, .forward, 6)
+        move(session, owner, .down, 3)
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: owner, direction: .down))
         XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: other, containerID: container.id))
         XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: owner, containerID: container.id))
         XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: owner, containerID: room.world.containers[1].id))
-        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: owner, to: .source(.shortsea)))
-        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: owner, to: .destination(.train)))
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: owner, direction: .right))
+        move(session, owner, .up, 3)
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: owner, direction: .up))
+        move(session, owner, .right, 1)
+        move(session, owner, .backward, 11)
+        move(session, owner, .down, 3)
         XCTAssertFalse(session.lowerContainer(craneID: "kraan-1", playerID: other, destination: .train))
         XCTAssertEqual(session.roomSnapshot()?.world.containers[0].location, .crane)
+    }
+
+    func testStackingUsesActualLandingHeightAndPreservesOrder() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        let barge = room.world.containers[0]
+        let shortsea = room.world.containers[1]
+        XCTAssertTrue(session.claimCrane(playerID: player))
+
+        move(session, player, .forward, 6)
+        move(session, player, .down, 3)
+        XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: shortsea.id))
+        move(session, player, .up, 3)
+        move(session, player, .left, 6)
+        move(session, player, .backward, 11)
+        move(session, player, .down, 3)
+        XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .train))
+
+        move(session, player, .up, 3)
+        move(session, player, .left, 1)
+        move(session, player, .forward, 11)
+        move(session, player, .down, 3)
+        XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: barge.id))
+        move(session, player, .up, 3)
+        move(session, player, .right, 1)
+        move(session, player, .backward, 11)
+        move(session, player, .down, 2)
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: player, direction: .down))
+        XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .train))
+        let snapshot = session.roomSnapshot()!
+        XCTAssertEqual(snapshot.world.containers.first(where: { $0.id == shortsea.id })?.destinationLevel, 0)
+        XCTAssertEqual(snapshot.world.containers.first(where: { $0.id == barge.id })?.destinationLevel, 1)
+        XCTAssertEqual(snapshot.world.deliveredCount, 2)
     }
 
     func testRoomCapacityRejectsThirdPlayer() {

@@ -43,12 +43,12 @@ public enum SandboxLocation: Hashable, Codable, Sendable {
         switch self {
         case .source(let source):
             switch source {
-            case .barge: return (-3.5, -4.2)
-            case .shortsea: return (0, -4.2)
-            case .deepsea: return (3.5, -4.2)
+            case .barge: return (-3.5, -4)
+            case .shortsea: return (0, -4)
+            case .deepsea: return (3.5, -4)
             }
         case .destination(let destination):
-            return (destination == .train ? -2.8 : 2.8, 1.7)
+            return (destination == .train ? -3 : 3, 1.5)
         case .crane:
             return nil
         }
@@ -64,17 +64,23 @@ public enum CranePhase: String, Codable, Sendable {
     case verifying
 }
 
+public enum CraneDirection: Sendable {
+    case left, right, forward, backward, up, down
+}
+
 public struct SandboxContainer: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
     public let source: HarborSource
     public var location: SandboxLocation
     public var loadingStatus: String
+    public var destinationLevel: Int?
 
     public init(id: UUID = UUID(), source: HarborSource, location: SandboxLocation) {
         self.id = id
         self.source = source
         self.location = location
         self.loadingStatus = "Beschikbaar"
+        self.destinationLevel = nil
     }
 }
 
@@ -83,6 +89,7 @@ public struct SandboxCrane: Identifiable, Codable, Equatable, Sendable {
     public var ownerPlayerID: String?
     public var positionX: Double
     public var positionZ: Double
+    public var spreaderLevel: Int
     public var phase: CranePhase
     public var heldContainerID: UUID?
 
@@ -91,6 +98,7 @@ public struct SandboxCrane: Identifiable, Codable, Equatable, Sendable {
         self.ownerPlayerID = ownerPlayerID
         self.positionX = positionX
         self.positionZ = -1.0
+        self.spreaderLevel = 3
         self.phase = phase
         self.heldContainerID = nil
     }
@@ -236,6 +244,12 @@ public enum LoadingValidation: Equatable, Sendable {
 }
 
 public struct SandboxWorldMutation {
+    public static let maxSpreaderLevel = 3
+
+    public static func stackHeight(world: SandboxWorld, destination: HarborDestination) -> Int {
+        world.containers.filter { $0.location == .destination(destination) }.count
+    }
+
     public static func validateDrop(world: SandboxWorld, craneID: String, destination: HarborDestination) -> LoadingValidation {
         guard let crane = world.cranes.first(where: { $0.id == craneID }) else {
             return .craneNotReady
@@ -244,9 +258,11 @@ public struct SandboxWorldMutation {
               world.containers.contains(where: { $0.id == containerID && $0.location == .crane }) else {
             return .noContainer
         }
-        guard crane.phase == .moving,
-              let position = SandboxLocation.destination(destination).position,
-              crane.positionX == position.x, crane.positionZ == position.z else {
+        let stackHeight = stackHeight(world: world, destination: destination)
+        guard stackHeight < maxSpreaderLevel else { return .destinationUnavailable }
+        guard let position = SandboxLocation.destination(destination).position,
+              crane.positionX == position.x, crane.positionZ == position.z,
+              crane.spreaderLevel == stackHeight else {
             return .craneNotReady
         }
         return .valid

@@ -64,43 +64,35 @@ final class SandboxViewModel: ObservableObject {
         guard hasCrane, crane?.heldContainerID == nil, case .source = container.location else { return }
         selectedContainerID = container.id
         selectedDestination = nil
-        statusMessage = "Container van \(container.source.title) gekozen. Verplaats de kraan naar het schip."
+        statusMessage = "Container van \(container.source.title) gekozen. Stuur de spreader erboven en laat hem zakken."
     }
 
-    func moveToSource() {
-        guard let playerID, let container = selectedContainer,
-              session.moveCrane(craneID: "kraan-1", playerID: playerID, to: container.location) else {
-            statusMessage = "Kies eerst een beschikbare container en neem de kraan in gebruik."
+    func move(_ direction: CraneDirection) {
+        guard let playerID,
+              session.moveCrane(craneID: "kraan-1", playerID: playerID, direction: direction) else {
+            statusMessage = "Beweging niet mogelijk: bereik de grens, of hef de spreader eerst naar hoogte 3. Met een container kun je alleen boven een bestemming zakken."
             return
         }
         refresh()
-        statusMessage = "Kraan bij \(container.source.title). Hef nu de container."
+        statusMessage = crane?.heldContainerID == nil
+            ? "Stuur naar de gekozen container; laat de spreader zakken tot hoogte 0."
+            : "Hef naar hoogte 3 om te bewegen. Laat boven de bestemming zakken tot de aangegeven loshoogte."
     }
 
     func lift() {
         guard let playerID, let container = selectedContainer,
               session.liftContainer(craneID: "kraan-1", playerID: playerID, containerID: container.id) else {
-            statusMessage = "Verplaats de kraan eerst naar de gekozen container."
+            statusMessage = "Zet de spreader boven de gekozen container en zak tot hoogte 0."
             return
         }
         refresh()
-        statusMessage = "Container van \(container.source.title) hangt aan de kraan. Kies een bestemming."
+        statusMessage = "Container van \(container.source.title) vastgepakt. Hef hem naar hoogte 3."
     }
 
     func selectDestination(_ destination: HarborDestination) {
         guard hasCrane, crane?.heldContainerID != nil else { return }
         selectedDestination = destination
-        statusMessage = "Bestemming \(destination.title) gekozen. Verplaats de kraan met de container."
-    }
-
-    func moveToDestination() {
-        guard let playerID, let destination = selectedDestination,
-              session.moveCrane(craneID: "kraan-1", playerID: playerID, to: .destination(destination)) else {
-            statusMessage = "Hef eerst een container en kies een bestemming."
-            return
-        }
-        refresh()
-        statusMessage = "Container bij \(destination.title). Los de container."
+        statusMessage = "Bestemming \(destination.title) gekozen. Stuur de container er zelf naartoe."
     }
 
     func requestHelp(_ kind: HelpRequestKind) {
@@ -123,7 +115,7 @@ final class SandboxViewModel: ObservableObject {
     func lower() {
         guard let playerID, let destination = selectedDestination,
               session.lowerContainer(craneID: "kraan-1", playerID: playerID, destination: destination) else {
-            statusMessage = "Verplaats de container eerst naar de gekozen bestemming."
+            statusMessage = "Zet de container boven de gekozen bestemming en zak tot de loshoogte."
             return
         }
         refresh()
@@ -202,6 +194,7 @@ struct SandboxWorldView: View {
     @State private var showHelp = false
 
     var body: some View {
+        ScrollView {
         VStack(spacing: 10) {
             HStack {
                 Label(room.id, systemImage: "person.3.fill")
@@ -220,7 +213,7 @@ struct SandboxWorldView: View {
                 .padding(.horizontal)
 
             HarborScene(world: room.world)
-                .frame(maxWidth: 720, minHeight: 180, maxHeight: 280)
+                .frame(maxWidth: 720, minHeight: 180, maxHeight: 230)
                 .clipShape(RoundedRectangle(cornerRadius: 16))
                 .padding(.horizontal)
 
@@ -228,7 +221,7 @@ struct SandboxWorldView: View {
                 Button("1. Neem kraan in gebruik") { model.claimCrane() }
                     .buttonStyle(.borderedProminent)
             } else if model.crane?.heldContainerID == nil {
-                Text("2. Kies een container bij een schip")
+                Text("Kies een container bij een schip")
                     .foregroundStyle(.white)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
@@ -248,14 +241,9 @@ struct SandboxWorldView: View {
                     .padding(.horizontal)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                if let container = model.selectedContainer, let position = container.location.position {
-                    if model.crane?.positionX == position.x && model.crane?.positionZ == position.z {
-                        Button("3. Hef container") { model.lift() }
-                            .buttonStyle(.borderedProminent)
-                    } else {
-                        Button("3. Verplaats kraan naar \(container.source.title)") { model.moveToSource() }
-                            .buttonStyle(.borderedProminent)
-                    }
+                if model.selectedContainer != nil {
+                    Button("Pak container vast") { model.lift() }
+                        .buttonStyle(.borderedProminent)
                 } else if !room.world.containers.contains(where: {
                     if case .source = $0.location { return true }
                     return false
@@ -263,7 +251,7 @@ struct SandboxWorldView: View {
                     Text("Alle containers zijn gelost.").foregroundStyle(.white)
                 }
             } else {
-                Text("4. Kies een bestemming voor de container")
+                Text("Kies een bestemming voor de container")
                     .foregroundStyle(.white)
                 HStack(spacing: 12) {
                     ForEach(HarborDestination.allCases, id: \.self) { destination in
@@ -274,17 +262,44 @@ struct SandboxWorldView: View {
                             .tint(model.selectedDestination == destination ? .yellow : .cyan)
                     }
                 }
-                if let destination = model.selectedDestination,
-                   let position = SandboxLocation.destination(destination).position {
-                    if model.crane?.phase == .moving,
-                       model.crane?.positionX == position.x && model.crane?.positionZ == position.z {
-                        Button("6. Los container op \(destination.title)") { model.lower() }
-                            .buttonStyle(.borderedProminent)
-                    } else {
-                        Button("5. Verplaats container naar \(destination.title)") { model.moveToDestination() }
-                            .buttonStyle(.borderedProminent)
+                if let destination = model.selectedDestination {
+                    Button("Zet container neer op \(destination.title)") { model.lower() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+
+            if model.hasCrane, let crane = model.crane {
+                let target = crane.heldContainerID == nil
+                    ? model.selectedContainer?.location
+                    : model.selectedDestination.map { SandboxLocation.destination($0) }
+                VStack(spacing: 6) {
+                    Text("Kraan links/rechts: \(crane.positionX, specifier: "%.1f") · Spreader voor/achter: \(crane.positionZ, specifier: "%.1f")")
+                    Text("Hoogte: \(crane.spreaderLevel)/3")
+                    if let target, let point = target.position {
+                        Text("Doel \(target.title): links/rechts \(point.x, specifier: "%.1f"), voor/achter \(point.z, specifier: "%.1f")")
+                        if let destination = model.selectedDestination, crane.heldContainerID != nil {
+                            Text("Loshoogte: \(SandboxWorldMutation.stackHeight(world: room.world, destination: destination))")
+                        }
                     }
                 }
+                .font(.caption)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                HStack {
+                    Button("← Links") { model.move(.left) }
+                    Button("Rechts →") { model.move(.right) }
+                }
+                .buttonStyle(.bordered)
+                HStack {
+                    Button("↑ Naar voren") { model.move(.forward) }
+                    Button("Naar achteren ↓") { model.move(.backward) }
+                }
+                .buttonStyle(.bordered)
+                HStack {
+                    Button("Spreader omhoog") { model.move(.up) }
+                    Button("Spreader omlaag") { model.move(.down) }
+                }
+                .buttonStyle(.bordered)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -316,6 +331,7 @@ struct SandboxWorldView: View {
             }
         }
         .padding(.bottom, 10)
+        }
         .sheet(isPresented: $showHelp) {
             NavigationStack {
                 List {
@@ -367,16 +383,17 @@ struct HarborScene: View {
 
             for (index, source) in HarborSource.allCases.enumerated() {
                 let x = Float(index) * 3.5 - 3.5
-                worldEntity.addChild(HarborScene.makeBox([2.4, 0.22, 0.7], [x, 0.12, -4.75], HarborScene.sourceColor(source)))
+                worldEntity.addChild(HarborScene.makeBox([2.4, 0.22, 0.7], [x, 0.12, -4], HarborScene.sourceColor(source)))
             }
 
-            worldEntity.addChild(HarborScene.makeBox([2.2, 0.10, 1.4], [-2.8, 0.04, 2.2], HarborScene.destinationColor(.train)))
-            worldEntity.addChild(HarborScene.makeBox([2.2, 0.10, 1.4], [2.8, 0.04, 2.2], HarborScene.destinationColor(.truck)))
+            worldEntity.addChild(HarborScene.makeBox([2.2, 0.10, 1.4], [-3, 0.04, 1.5], HarborScene.destinationColor(.train)))
+            worldEntity.addChild(HarborScene.makeBox([2.2, 0.10, 1.4], [3, 0.04, 1.5], HarborScene.destinationColor(.truck)))
             worldEntity.addChild(HarborScene.makeCommandBoard(metrics: world.metrics))
 
             let cranePosition = world.cranes.first?.positionX ?? 0
             let craneZ = world.cranes.first?.positionZ ?? -1
-            worldEntity.addChild(HarborScene.makeCrane(positionX: Float(cranePosition), positionZ: Float(craneZ)))
+            let level = world.cranes.first?.spreaderLevel ?? 3
+            worldEntity.addChild(HarborScene.makeCrane(positionX: Float(cranePosition), positionZ: Float(craneZ), level: level))
             content.add(worldEntity)
         } update: { content in
             guard let worldEntity = content.entities.first(where: { $0.name == "sandbox-world" }) else { return }
@@ -388,10 +405,10 @@ struct HarborScene: View {
 
             let cranePosition = world.cranes.first?.positionX ?? 0
             let craneZ = world.cranes.first?.positionZ ?? -1
-            worldEntity.addChild(HarborScene.makeCrane(positionX: Float(cranePosition), positionZ: Float(craneZ)))
+            let level = world.cranes.first?.spreaderLevel ?? 3
+            worldEntity.addChild(HarborScene.makeCrane(positionX: Float(cranePosition), positionZ: Float(craneZ), level: level))
             worldEntity.addChild(HarborScene.makeCommandBoard(metrics: world.metrics))
 
-            var destinationCounts: [HarborDestination: Int] = [:]
             for container in world.containers {
                 let position: SIMD3<Float>
                 switch container.location {
@@ -399,12 +416,10 @@ struct HarborScene: View {
                     guard let point = container.location.position else { continue }
                     position = [Float(point.x), 0.45, Float(point.z)]
                 case .crane:
-                    position = [Float(cranePosition), 1.55, Float(craneZ)]
-                case .destination(let destination):
+                    position = [Float(cranePosition), 0.45 + Float(level) * 0.55, Float(craneZ)]
+                case .destination:
                     guard let point = container.location.position else { continue }
-                    let count = destinationCounts[destination, default: 0]
-                    destinationCounts[destination] = count + 1
-                    position = [Float(point.x), 0.38 + Float(count) * 0.55, Float(point.z)]
+                    position = [Float(point.x), 0.45 + Float(container.destinationLevel ?? 0) * 0.55, Float(point.z)]
                 }
                 let entity = HarborScene.makeBox([1.0, 0.55, 0.55], position, HarborScene.containerColor(container.source))
                 entity.name = "container-\(container.id.uuidString)"
@@ -439,14 +454,18 @@ struct HarborScene: View {
         return board
     }
 
-    static func makeCrane(positionX: Float, positionZ: Float) -> Entity {
+    static func makeCrane(positionX: Float, positionZ: Float, level: Int) -> Entity {
         let crane = Entity()
         crane.name = "live-crane"
-        crane.position = [positionX, 0, positionZ]
-        crane.addChild(makeBox([0.16, 2.2, 0.16], [-0.8, 1.1, 0], UIColor(red: 0.72, green: 0.43, blue: 0.16, alpha: 1)))
-        crane.addChild(makeBox([0.16, 2.2, 0.16], [0.8, 1.1, 0], UIColor(red: 0.72, green: 0.43, blue: 0.16, alpha: 1)))
-        crane.addChild(makeBox([2.2, 0.18, 0.18], [0, 2.15, 0], UIColor(red: 0.72, green: 0.43, blue: 0.16, alpha: 1)))
-        crane.addChild(makeBox([0.05, 0.24, 0.05], [0, 1.96, 0], .lightGray))
+        crane.position = [positionX, 0, 0]
+        let orange = UIColor(red: 0.72, green: 0.43, blue: 0.16, alpha: 1)
+        crane.addChild(makeBox([0.16, 2.8, 0.16], [0, 1.4, -4.25], orange))
+        crane.addChild(makeBox([0.16, 2.8, 0.16], [0, 1.4, 1.75], orange))
+        crane.addChild(makeBox([0.18, 0.18, 6.2], [0, 2.8, -1.25], orange))
+        let spreaderY = Float(0.45 + Double(level) * 0.55 + 0.275)
+        let cableLength = 2.8 - spreaderY
+        crane.addChild(makeBox([0.05, cableLength, 0.05], [0, spreaderY + cableLength / 2, positionZ], .lightGray))
+        crane.addChild(makeBox([1.0, 0.08, 0.55], [0, spreaderY, positionZ], .yellow))
         return crane
     }
 

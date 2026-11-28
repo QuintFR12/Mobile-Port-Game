@@ -1,6 +1,7 @@
 import SwiftUI
 import RealityKit
 import Combine
+import UIKit
 
 @main
 struct MobilePortApp: App {
@@ -17,7 +18,10 @@ final class SandboxViewModel: ObservableObject {
     let session: InProcessSandboxSession
     @Published var playerName = "Speler"
     @Published var roomCode = ""
-    @Published var statusMessage = "Kies een kamer"
+    @Published var statusMessage = "Kies een kamer" {
+        didSet { statusRevision += 1 }
+    }
+    @Published var statusRevision = 0
     @Published var selectedContainerID: UUID?
     @Published var selectedDestination: HarborDestination?
 
@@ -71,15 +75,24 @@ final class SandboxViewModel: ObservableObject {
 
     func move(x: Double, z: Double, height: Double, seconds: Double) {
         guard let playerID, hasCrane else { return }
-        guard session.moveCrane(craneID: "kraan-1", playerID: playerID, x: x, z: z, height: height, seconds: seconds) else {
-            let message = "Beweging gestopt: grens bereikt, hef naar hoogte 3 of zak boven een bestemming."
-            if statusMessage != message { statusMessage = message }
+        let previousDamage = crane?.damage ?? 0
+        guard session.moveCrane(craneID: "kraan-1", playerID: playerID, x: x, z: z, height: height, seconds: seconds) else { return }
+        refresh()
+        if let crane, crane.damage > previousDamage {
+            let obstacle = crane.lastCollisionObstacleID == "vrachtwagencabine" ? "vrachtwagencabine" : "container"
+            statusMessage = crane.needsRepair
+                ? "Botsing met \(obstacle). Kraan beschadigd: eerst repareren."
+                : "Botsing met \(obstacle). Schade \(crane.damage) van 3."
+        }
+    }
+
+    func repair() {
+        guard let playerID, session.repairCrane(craneID: "kraan-1", playerID: playerID) else {
+            statusMessage = "Reparatie niet mogelijk."
             return
         }
         refresh()
-        if statusMessage.hasPrefix("Beweging gestopt:") {
-            statusMessage = "Bestuur de kraan handmatig; laat de bediening los om te stoppen."
-        }
+        statusMessage = "Kraan gerepareerd. Laat de bediening los voor je verdergaat."
     }
 
     func lift() {
@@ -89,7 +102,7 @@ final class SandboxViewModel: ObservableObject {
             return
         }
         refresh()
-        statusMessage = "Container van \(container.source.title) vergrendeld. Hef hem naar hoogte 3."
+        statusMessage = "Container van \(container.source.title) vergrendeld."
     }
 
     func selectDestination(_ destination: HarborDestination) {
@@ -120,7 +133,12 @@ final class SandboxViewModel: ObservableObject {
     func lower() {
         guard let playerID, let destination = selectedDestination,
               session.lowerContainer(craneID: "kraan-1", playerID: playerID, destination: destination) else {
-            statusMessage = "Zet de container boven de gekozen bestemming en zak tot de loshoogte."
+            if let destination = selectedDestination, let world = room?.world,
+               SandboxWorldMutation.stackHeight(world: world, destination: destination) >= SandboxWorldMutation.maxSpreaderLevel {
+                statusMessage = "Bestemming is vol. Kies een andere bestemming."
+            } else {
+                statusMessage = "Zet de container boven de gekozen bestemming en zak tot de loshoogte."
+            }
             return
         }
         refresh()
@@ -208,12 +226,12 @@ struct SandboxWorldView: View {
     let room: SandboxRoom
     @State private var showHelp = false
     @Environment(\.scenePhase) private var scenePhase
-    @GestureState private var stickHeld = false
-    @GestureState private var raising = false
-    @GestureState private var lowering = false
-    @State private var stick = CGSize.zero
+    @State private var input = CraneTouchInput()
+    @State private var resetInput = 0
     @State private var lastTick: Date?
     @State private var requiresRelease = false
+    @State private var feedback: String?
+    @State private var feedbackTask: Task<Void, Never>?
     private let motionTimer = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -229,17 +247,18 @@ struct SandboxWorldView: View {
             .foregroundStyle(.white)
             .padding(.horizontal)
 
-            Text(statusText)
-                .font(.subheadline)
-                .foregroundStyle(.yellow)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .padding(.horizontal)
-
             HarborScene(world: room.world, route: SandboxRoute.active(in: room.world, containerID: model.selectedContainerID, destination: model.selectedDestination))
                 .frame(maxWidth: 720)
-                .frame(height: min(350, max(220, geometry.size.height * 0.30)))
+                .frame(height: min(420, max(240, geometry.size.height * 0.36)))
+                .accessibilityLabel(routeAccessibility)
                 .clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay(alignment: .top) {
+                    if let feedback {
+                        Text(feedback).font(.subheadline.bold()).foregroundStyle(.white)
+                            .padding(8).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
+                            .padding(8).accessibilityHidden(true).allowsHitTesting(false)
+                    }
+                }
                 .padding(.horizontal)
 
             if !model.hasCrane {
@@ -292,18 +311,29 @@ struct SandboxWorldView: View {
 
             if model.hasCrane, let crane = model.crane {
                 ContainerAttachmentIndicators(isAttached: crane.heldContainerID != nil)
-                HStack(alignment: .center, spacing: 20) {
-                    joystick
-                    VStack(spacing: 12) {
-                        heightControl("Omhoog", isHeld: $raising)
-                        heightControl("Omlaag", isHeld: $lowering)
-                        Button(crane.heldContainerID == nil ? "Vergrendel container" : "Ontgrendel container") {
-                            if crane.heldContainerID == nil { model.lift() } else { model.lower() }
-                        }
-                        .disabled(model.selectedContainer == nil)
-                        .buttonStyle(.borderedProminent)
+                HStack {
+                    Label("Schade \(crane.damage)/3", systemImage: "wrench.and.screwdriver")
+                        .foregroundStyle(crane.damage > 0 ? .orange : .white)
+                    if crane.needsRepair {
+                        Button("Repareer kraan (gratis)") { requiresRelease = true; model.repair() }
+                            .buttonStyle(.borderedProminent)
                     }
                 }
+                .frame(height: 44)
+                CraneTouchControls(input: $input, reset: resetInput)
+                    .frame(width: 295, height: 110)
+                    .accessibilityLabel("Kraan en spreader. Gebruik de acties om te bewegen.")
+                    .accessibilityAction(named: "Links") { model.move(x: -1, z: 0, height: 0, seconds: 0.25) }
+                    .accessibilityAction(named: "Rechts") { model.move(x: 1, z: 0, height: 0, seconds: 0.25) }
+                    .accessibilityAction(named: "Vooruit") { model.move(x: 0, z: -1, height: 0, seconds: 0.25) }
+                    .accessibilityAction(named: "Achteruit") { model.move(x: 0, z: 1, height: 0, seconds: 0.25) }
+                    .accessibilityAction(named: "Omhoog") { model.move(x: 0, z: 0, height: 1, seconds: 0.25) }
+                    .accessibilityAction(named: "Omlaag") { model.move(x: 0, z: 0, height: -1, seconds: 0.25) }
+                Button(crane.heldContainerID == nil ? "Vergrendel container" : "Ontgrendel container") {
+                    if crane.heldContainerID == nil { model.lift() } else { model.lower() }
+                }
+                .disabled(model.selectedContainer == nil || crane.needsRepair)
+                .buttonStyle(.borderedProminent)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -336,29 +366,42 @@ struct SandboxWorldView: View {
         }
         .padding(.bottom, 10)
         }
+        .scrollDisabled(input.active)
         }
         .onReceive(motionTimer) { now in
             defer { lastTick = now }
-            guard scenePhase == .active, !showHelp, model.hasCrane,
+            guard scenePhase == .active, !showHelp, model.hasCrane, model.crane?.needsRepair == false,
                   let previous = lastTick else { return }
             if requiresRelease {
-                if !stickHeld && !raising && !lowering { requiresRelease = false }
+                if !input.active { requiresRelease = false }
                 return
             }
-            let x = stickHeld ? Double(stick.width / 45) : 0
-            let z = stickHeld ? Double(stick.height / 45) : 0
-            let height = (raising ? 1.0 : 0.0) - (lowering ? 1.0 : 0.0)
+            let x = input.x
+            let z = input.z
+            let height = input.height
             guard x != 0 || z != 0 || height != 0 else { return }
             model.move(x: x, z: z, height: height, seconds: min(now.timeIntervalSince(previous), 0.1))
         }
-        .onChange(of: stickHeld) { _, held in if !held { stick = .zero } }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { stick = .zero; lastTick = nil; requiresRelease = true }
+            if phase != .active { resetInput += 1; lastTick = nil; requiresRelease = true }
         }
         .onChange(of: showHelp) { _, showing in
-            if showing { stick = .zero; lastTick = nil; requiresRelease = true }
+            if showing { resetInput += 1; lastTick = nil; requiresRelease = true }
         }
-        .onDisappear { stick = .zero; lastTick = nil; requiresRelease = true }
+        .onChange(of: model.crane?.needsRepair) { _, needed in
+            if needed == true { requiresRelease = true }
+        }
+        .onChange(of: model.statusRevision) { _, _ in
+            let message = model.statusMessage
+            feedbackTask?.cancel()
+            feedback = message
+            UIAccessibility.post(notification: .announcement, argument: message)
+            feedbackTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                if !Task.isCancelled { feedback = nil }
+            }
+        }
+        .onDisappear { resetInput += 1; lastTick = nil; requiresRelease = true; feedbackTask?.cancel() }
         .sheet(isPresented: $showHelp) {
             NavigationStack {
                 List {
@@ -376,61 +419,13 @@ struct SandboxWorldView: View {
         }
     }
 
-    private var statusText: String {
-        guard model.hasCrane, let crane = model.crane,
-              let route = SandboxRoute.active(in: room.world, containerID: model.selectedContainerID, destination: model.selectedDestination),
-              route.isHorizontallyAligned(with: crane) else { return model.statusMessage }
-        let guidance: String
-        switch route.stage {
-        case .collect:
-            guidance = crane.spreaderLevel < 0.05
-                ? "Groen: horizontaal goed, juiste hoogte bereikt."
-                : "Groen: horizontaal goed. Laat de spreader zakken om te vergrendelen."
-        case .deliver:
-            let stackHeight = SandboxWorldMutation.stackHeight(world: room.world, destination: route.destination)
-            if stackHeight >= SandboxWorldMutation.maxSpreaderLevel {
-                guidance = "Bestemming is vol. Kies een andere bestemming."
-            } else if abs(crane.spreaderLevel - Double(stackHeight)) < 0.05 {
-                guidance = "Groen: horizontaal goed, juiste loshoogte bereikt."
-            } else {
-                guidance = "Groen: horizontaal goed. Laat de spreader zakken tot de loshoogte."
-            }
+    private var routeAccessibility: String {
+        guard let crane = model.crane,
+              let route = SandboxRoute.active(in: room.world, containerID: model.selectedContainerID, destination: model.selectedDestination) else {
+            return "Haven"
         }
-        return "\(model.statusMessage)\n\(guidance)"
-    }
-
-    private var joystick: some View {
-        ZStack {
-            Circle().fill(.white.opacity(0.12)).overlay(Circle().stroke(.white.opacity(0.6)))
-            Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
-                .foregroundStyle(.white.opacity(0.6))
-            Circle().fill(.cyan).frame(width: 40, height: 40).offset(stick)
-        }
-        .frame(width: 110, height: 110)
-        .contentShape(Circle())
-        .highPriorityGesture(
-            DragGesture(minimumDistance: 0)
-                .updating($stickHeld) { _, state, _ in state = true }
-                .onChanged { value in
-                    let dx = value.translation.width
-                    let dy = value.translation.height
-                    let magnitude = max(45, hypot(dx, dy))
-                    stick = CGSize(width: dx * 45 / magnitude, height: dy * 45 / magnitude)
-                }
-        )
-        .accessibilityLabel("Thumbstick: links, rechts, naar voren en naar achteren")
-    }
-
-    private func heightControl(_ title: String, isHeld: GestureState<Bool>) -> some View {
-        Text(title)
-            .font(.subheadline.bold())
-            .foregroundStyle(.white)
-            .frame(width: 165, height: 42)
-            .background(.white.opacity(0.18))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .contentShape(Rectangle())
-            .highPriorityGesture(DragGesture(minimumDistance: 0).updating(isHeld) { _, state, _ in state = true })
-            .accessibilityLabel("Houd vast: spreader \(title.lowercased())")
+        let target = route.stage == .collect ? "container" : "bestemming"
+        return "Haven. Pijl naar \(target), \(route.isHorizontallyAligned(with: crane) ? "groen, horizontaal uitgelijnd" : "geel, nog niet uitgelijnd")."
     }
 
     @ViewBuilder
@@ -445,6 +440,124 @@ struct SandboxWorldView: View {
         .frame(width: 82, height: 44)
         .background(.white.opacity(0.10))
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct CraneTouchInput {
+    var x = 0.0
+    var z = 0.0
+    var height = 0.0
+    var active = false
+}
+
+struct CraneTouchControls: UIViewRepresentable {
+    @Binding var input: CraneTouchInput
+    let reset: Int
+
+    func makeUIView(context: Context) -> CraneTouchView {
+        let view = CraneTouchView()
+        view.onChange = { input = $0 }
+        return view
+    }
+
+    func updateUIView(_ view: CraneTouchView, context: Context) {
+        view.onChange = { input = $0 }
+        if view.resetVersion != reset {
+            view.resetVersion = reset
+            view.resetTouches()
+        }
+    }
+}
+
+final class CraneTouchView: UIView {
+    var onChange: ((CraneTouchInput) -> Void)?
+    var resetVersion = 0
+    private var stickTouch: UITouch?
+    private var heightTouch: UITouch?
+    private var stickOrigin = CGPoint.zero
+    private var stickOffset = CGPoint.zero
+    private var heightValue = 0.0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = true
+        isOpaque = false
+        backgroundColor = .clear
+        isAccessibilityElement = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func draw(_ rect: CGRect) {
+        let circle = UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: 110, height: 110))
+        UIColor.white.withAlphaComponent(0.12).setFill()
+        circle.fill()
+        UIColor.white.withAlphaComponent(0.6).setStroke()
+        circle.stroke()
+        UIColor.systemCyan.setFill()
+        UIBezierPath(ovalIn: CGRect(x: 35 + stickOffset.x, y: 35 + stickOffset.y, width: 40, height: 40)).fill()
+        for (index, label) in ["Omhoog", "Omlaag"].enumerated() {
+            let frame = CGRect(x: 130, y: index == 0 ? 0 : 58, width: 165, height: 52)
+            UIColor.white.withAlphaComponent(0.18).setFill()
+            UIBezierPath(roundedRect: frame, cornerRadius: 10).fill()
+            let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.boldSystemFont(ofSize: 15), .foregroundColor: UIColor.white]
+            let size = (label as NSString).size(withAttributes: attributes)
+            (label as NSString).draw(at: CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2), withAttributes: attributes)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for touch in touches {
+            let point = touch.location(in: self)
+            if point.x <= 110, stickTouch == nil {
+                stickTouch = touch
+                stickOrigin = point
+            } else if point.x >= 130, heightTouch == nil {
+                heightTouch = touch
+                heightValue = point.y < 55 ? 1 : -1
+            }
+        }
+        publish()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let stickTouch, touches.contains(stickTouch) {
+            let point = stickTouch.location(in: self)
+            let dx = point.x - stickOrigin.x
+            let dy = point.y - stickOrigin.y
+            let magnitude = max(45, hypot(dx, dy))
+            stickOffset = CGPoint(x: dx * 45 / magnitude, y: dy * 45 / magnitude)
+        }
+        if let heightTouch, touches.contains(heightTouch) {
+            let point = heightTouch.location(in: self)
+            heightValue = bounds.contains(point) && point.x >= 130 ? (point.y < 55 ? 1 : -1) : 0
+        }
+        publish()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let stickTouch, touches.contains(stickTouch) { self.stickTouch = nil; stickOffset = .zero }
+        if let heightTouch, touches.contains(heightTouch) { self.heightTouch = nil; heightValue = 0 }
+        publish()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touchesEnded(touches, with: event)
+    }
+
+    func resetTouches() {
+        stickTouch = nil
+        heightTouch = nil
+        stickOffset = .zero
+        heightValue = 0
+        setNeedsDisplay()
+        DispatchQueue.main.async { [weak self] in self?.publish() }
+    }
+
+    private func publish() {
+        onChange?(CraneTouchInput(x: Double(stickOffset.x / 45), z: Double(stickOffset.y / 45),
+                                  height: heightValue, active: stickTouch != nil || heightTouch != nil))
+        setNeedsDisplay()
     }
 }
 
@@ -495,8 +608,13 @@ struct HarborScene: View {
                 worldEntity.addChild(HarborScene.makeBox([2.4, 0.22, 0.7], [x, 0.12, -4], HarborScene.sourceColor(source)))
             }
 
-            worldEntity.addChild(HarborScene.makeBox([2.2, 0.10, 1.4], [-3, 0.04, 1.5], HarborScene.destinationColor(.train)))
-            worldEntity.addChild(HarborScene.makeBox([2.2, 0.10, 1.4], [3, 0.04, 1.5], HarborScene.destinationColor(.truck)))
+            worldEntity.addChild(HarborScene.makeBox([2.2, 0.23, 1.4], [-3, 0.115, 1.5], HarborScene.destinationColor(.train)))
+            worldEntity.addChild(HarborScene.makeBox([2.2, 0.23, 1.4], [3, 0.115, 1.5], HarborScene.destinationColor(.truck)))
+            let cab = HarborGeometry.truckCab
+            worldEntity.addChild(HarborScene.makeBox(
+                SIMD3<Float>(cab.size), SIMD3<Float>(cab.center),
+                UIColor(red: 0.85, green: 0.35, blue: 0.18, alpha: 1)
+            ))
             worldEntity.addChild(HarborScene.makeCommandBoard(metrics: world.metrics))
 
             let cranePosition = world.cranes.first?.positionX ?? 0
@@ -518,12 +636,12 @@ struct HarborScene: View {
                 switch container.location {
                 case .source:
                     guard let point = container.location.position else { continue }
-                    position = [Float(point.x), 0.45, Float(point.z)]
+                    position = [Float(point.x), Float(HarborGeometry.containerBaseY), Float(point.z)]
                 case .crane:
-                    position = [Float(cranePosition), 0.45 + Float(level) * 0.55, Float(craneZ)]
+                    position = [Float(cranePosition), Float(HarborGeometry.containerBaseY + level * HarborGeometry.levelHeight), Float(craneZ)]
                 case .destination:
                     guard let point = container.location.position else { continue }
-                    position = [Float(point.x), 0.45 + Float(container.destinationLevel ?? 0) * 0.55, Float(point.z)]
+                    position = [Float(point.x), Float(HarborGeometry.containerBaseY + Double(container.destinationLevel ?? 0) * HarborGeometry.levelHeight), Float(point.z)]
                 }
                 let name = "container-\(container.id.uuidString)"
                 let entity: Entity
@@ -531,7 +649,7 @@ struct HarborScene: View {
                     entity = existing
                     entity.position = position
                 } else {
-                    entity = HarborScene.makeBox([1.0, 0.55, 0.55], position, HarborScene.containerColor(container.source))
+                    entity = HarborScene.makeBox(SIMD3<Float>(HarborGeometry.containerSize), position, HarborScene.containerColor(container.source))
                     entity.name = name
                     worldEntity.addChild(entity)
                 }
@@ -540,9 +658,9 @@ struct HarborScene: View {
             if let route, let point = route.target.position {
                 let height: Float
                 switch route.target {
-                case .source: height = 1.35
+                case .source: height = Float(HarborGeometry.containerBaseY + 0.9)
                 case .destination(let destination):
-                    height = 1.0 + Float(SandboxWorldMutation.stackHeight(world: world, destination: destination)) * 0.55
+                    height = Float(HarborGeometry.containerBaseY + 0.55 + Double(SandboxWorldMutation.stackHeight(world: world, destination: destination)) * HarborGeometry.levelHeight)
                 case .crane: height = 1.0
                 }
                 markerPosition = [Float(point.x), height, Float(point.z)]
@@ -621,7 +739,7 @@ struct HarborScene: View {
         let cable = makeBox([0.05, 1, 0.05], [0, 0, 0], .lightGray)
         cable.name = "cable"
         crane.addChild(cable)
-        let spreader = makeBox([1.0, 0.08, 0.55], [0, 0, 0], .yellow)
+        let spreader = makeBox(SIMD3<Float>(HarborGeometry.spreaderSize), [0, 0, 0], .yellow)
         spreader.name = "spreader"
         crane.addChild(spreader)
         updateCrane(crane, positionX: positionX, positionZ: positionZ, level: level)
@@ -630,7 +748,7 @@ struct HarborScene: View {
 
     static func updateCrane(_ crane: Entity, positionX: Float, positionZ: Float, level: Double) {
         crane.position.x = positionX
-        let spreaderY = Float(0.45 + level * 0.55 + 0.275)
+        let spreaderY = Float(HarborGeometry.containerBaseY + level * HarborGeometry.levelHeight + 0.315)
         let cableLength = 2.8 - spreaderY
         if let cable = crane.children.first(where: { $0.name == "cable" }) {
             cable.position = [0, spreaderY + cableLength / 2, positionZ]

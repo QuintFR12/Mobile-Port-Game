@@ -101,28 +101,72 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         guard let activeRoomID, var room = rooms[activeRoomID],
               let index = room.world.cranes.firstIndex(where: { $0.id == craneID }),
               room.world.cranes[index].ownerPlayerID == playerID,
+              !room.world.cranes[index].needsRepair,
               x.isFinite, z.isFinite, height.isFinite, seconds.isFinite, seconds > 0 else { return false }
         var crane = room.world.cranes[index]
         let previous = crane
         let dt = min(seconds, 0.5)
-        let destination = HarborDestination.allCases.first {
-            SandboxWorldMutation.isAligned(crane, with: .destination($0))
+        let dx = min(1, max(-1, x)) * 2 * dt
+        let dz = min(1, max(-1, z)) * 2 * dt
+        let dh = min(1, max(-1, height)) * 2 * dt
+        let steps = max(1, Int(ceil(max(abs(dx), abs(dz), abs(dh) * HarborGeometry.levelHeight) / 0.04)))
+        var collision: String?
+        func candidate(from current: SandboxCrane, x: Double, z: Double, height: Double) -> SandboxCrane {
+            var next = current
+            next.positionX = min(3.5, max(-3.5, current.positionX + x))
+            next.positionZ = min(1.5, max(-4, current.positionZ + z))
+            next.spreaderLevel = min(3, max(0, current.spreaderLevel + height))
+            if current.heldContainerID != nil, height < 0,
+               let destination = HarborDestination.allCases.first(where: { SandboxWorldMutation.isAligned(next, with: .destination($0)) }) {
+                let floor = Double(SandboxWorldMutation.stackHeight(world: room.world, destination: destination))
+                if current.spreaderLevel >= floor {
+                    next.spreaderLevel = max(floor, next.spreaderLevel)
+                }
+            }
+            return next
         }
-        let floor: Double
-        if let destination {
-            floor = Double(SandboxWorldMutation.stackHeight(world: room.world, destination: destination))
+        let stepX = dx / Double(steps)
+        let stepZ = dz / Double(steps)
+        let stepHeight = dh / Double(steps)
+        for _ in 0..<steps {
+            let next = candidate(from: crane, x: stepX, z: stepZ, height: stepHeight)
+            if let obstacle = collisionObstacle(world: room.world, from: crane, to: next) {
+                collision = obstacle
+                for (x, z, height) in [(0.0, 0.0, stepHeight), (stepX, 0.0, 0.0), (0.0, stepZ, 0.0)] {
+                    let sliding = candidate(from: crane, x: x, z: z, height: height)
+                    if collisionObstacle(world: room.world, from: crane, to: sliding) == nil {
+                        crane = sliding
+                    }
+                }
+            } else {
+                crane = next
+            }
+        }
+        if abs(crane.positionX - 3.5) < 0.000001 { crane.positionX = 3.5 }
+        if abs(crane.positionX + 3.5) < 0.000001 { crane.positionX = -3.5 }
+        if abs(crane.positionZ - 1.5) < 0.000001 { crane.positionZ = 1.5 }
+        if abs(crane.positionZ + 4) < 0.000001 { crane.positionZ = -4 }
+        if abs(crane.spreaderLevel) < 0.000001 { crane.spreaderLevel = 0 }
+        if abs(crane.spreaderLevel - 3) < 0.000001 { crane.spreaderLevel = 3 }
+        var contacts = previous.contactObstacleIDs
+        if let collision {
+            if !previous.contactObstacleIDs.contains(collision) {
+                crane.damage = min(3, crane.damage + 1)
+                room.world.metrics.incidents += 1
+                crane.lastCollisionObstacleID = collision
+            }
+            contacts = [collision]
+        }
+        if crane.positionX != previous.positionX || crane.positionZ != previous.positionZ || crane.spreaderLevel != previous.spreaderLevel {
+            let obstacles = collisionObstacles(world: room.world)
+            let boxes = [HarborGeometry.spreaderBox(crane)] + (crane.heldContainerID == nil ? [] : [HarborGeometry.heldContainerBox(crane)])
+            crane.contactObstacleIDs = contacts.filter { id in
+                guard let obstacle = obstacles.first(where: { $0.0 == id })?.1 else { return false }
+                let margin = HarborBox(center: obstacle.center, size: obstacle.size + SIMD3<Double>(repeating: 0.1))
+                return boxes.contains { $0.intersects(margin) }
+            }
         } else {
-            floor = crane.heldContainerID == nil ? 0 : crane.spreaderLevel
-        }
-        let vertical = min(1, max(-1, height))
-        if vertical > 0 {
-            crane.spreaderLevel = min(3, crane.spreaderLevel + vertical * 2 * dt)
-        } else if vertical < 0, crane.spreaderLevel > floor {
-            crane.spreaderLevel = max(floor, crane.spreaderLevel + vertical * 2 * dt)
-        }
-        if previous.spreaderLevel >= 3, crane.spreaderLevel >= 3 {
-            crane.positionX = min(3.5, max(-3.5, crane.positionX + min(1, max(-1, x)) * 2 * dt))
-            crane.positionZ = min(1.5, max(-4, crane.positionZ + min(1, max(-1, z)) * 2 * dt))
+            crane.contactObstacleIDs = contacts
         }
         guard crane != previous else { return false }
         if crane.heldContainerID == nil { crane.phase = .selected }
@@ -134,10 +178,44 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         return true
     }
 
+    private func collisionObstacles(world: SandboxWorld) -> [(String, HarborBox)] {
+        var obstacles: [(String, HarborBox)] = [("vrachtwagencabine", HarborGeometry.truckCab)]
+        for container in world.containers {
+            if let box = HarborGeometry.containerBox(container) {
+                obstacles.append(("container-\(container.id.uuidString)", box))
+            }
+        }
+        return obstacles
+    }
+
+    private func collisionObstacle(world: SandboxWorld, from: SandboxCrane, to: SandboxCrane) -> String? {
+        let oldBoxes = [HarborGeometry.spreaderBox(from)] + (from.heldContainerID == nil ? [] : [HarborGeometry.heldContainerBox(from)])
+        let newBoxes = [HarborGeometry.spreaderBox(to)] + (to.heldContainerID == nil ? [] : [HarborGeometry.heldContainerBox(to)])
+        for obstacle in collisionObstacles(world: world) {
+            for (old, next) in zip(oldBoxes, newBoxes) where next.intersects(obstacle.1) {
+                if !old.intersects(obstacle.1) || next.overlapVolume(obstacle.1) > old.overlapVolume(obstacle.1) + 0.00001 {
+                    return obstacle.0
+                }
+            }
+        }
+        return nil
+    }
+
+    public func repairCrane(craneID: String, playerID: String) -> Bool {
+        guard let activeRoomID, var room = rooms[activeRoomID],
+              let index = room.world.cranes.firstIndex(where: { $0.id == craneID }),
+              room.world.cranes[index].ownerPlayerID == playerID,
+              room.world.cranes[index].needsRepair else { return false }
+        room.world.cranes[index].damage = 0
+        rooms[activeRoomID] = room
+        return true
+    }
+
     public func liftContainer(craneID: String, playerID: String, containerID: UUID) -> Bool {
         guard let activeRoomID, var room = rooms[activeRoomID] else { return false }
         guard var crane = room.world.cranes.first(where: { $0.id == craneID }),
               crane.ownerPlayerID == playerID,
+              !crane.needsRepair,
               crane.phase == .selected,
               crane.heldContainerID == nil,
               var container = room.world.containers.first(where: { $0.id == containerID }),
@@ -182,6 +260,7 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         guard validation == .valid,
               var crane = room.world.cranes.first(where: { $0.id == craneID }),
               crane.ownerPlayerID == playerID,
+              !crane.needsRepair,
               let containerID = crane.heldContainerID,
               var container = room.world.containers.first(where: { $0.id == containerID }) else { return false }
         crane.phase = .selected

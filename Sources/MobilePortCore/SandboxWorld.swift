@@ -92,6 +92,11 @@ public struct SandboxCrane: Identifiable, Codable, Equatable, Sendable {
     public var spreaderLevel: Double
     public var phase: CranePhase
     public var heldContainerID: UUID?
+    public var damage: Int
+    public var contactObstacleIDs: [String]
+    public var lastCollisionObstacleID: String?
+
+    public var needsRepair: Bool { damage >= 3 }
 
     public init(id: String, ownerPlayerID: String? = nil, positionX: Double = 0, phase: CranePhase = .idle) {
         self.id = id
@@ -101,6 +106,55 @@ public struct SandboxCrane: Identifiable, Codable, Equatable, Sendable {
         self.spreaderLevel = 3
         self.phase = phase
         self.heldContainerID = nil
+        self.damage = 0
+        self.contactObstacleIDs = []
+        self.lastCollisionObstacleID = nil
+    }
+}
+
+public struct HarborBox: Sendable {
+    public let center: SIMD3<Double>
+    public let size: SIMD3<Double>
+
+    public init(center: SIMD3<Double>, size: SIMD3<Double>) {
+        self.center = center
+        self.size = size
+    }
+
+    public func intersects(_ other: HarborBox) -> Bool {
+        (0..<3).allSatisfy {
+            abs(center[$0] - other.center[$0]) < (size[$0] + other.size[$0]) / 2 - 0.00001
+        }
+    }
+
+    public func overlapVolume(_ other: HarborBox) -> Double {
+        (0..<3).reduce(1.0) {
+            $0 * max(0, (size[$1] + other.size[$1]) / 2 - abs(center[$1] - other.center[$1]))
+        }
+    }
+}
+
+public enum HarborGeometry {
+    public static let containerSize = SIMD3<Double>(1, 0.55, 0.55)
+    public static let spreaderSize = SIMD3<Double>(1, 0.08, 0.55)
+    public static let truckCab = HarborBox(center: [4.15, 0.53, 1.5], size: [0.65, 0.6, 0.7])
+    public static let containerBaseY = 0.505
+    public static let levelHeight = 0.55
+
+    public static func containerBox(_ container: SandboxContainer) -> HarborBox? {
+        guard let point = container.location.position else { return nil }
+        return HarborBox(
+            center: [point.x, containerBaseY + Double(container.destinationLevel ?? 0) * levelHeight, point.z],
+            size: containerSize
+        )
+    }
+
+    public static func spreaderBox(_ crane: SandboxCrane) -> HarborBox {
+        HarborBox(center: [crane.positionX, containerBaseY + crane.spreaderLevel * levelHeight + 0.315, crane.positionZ], size: spreaderSize)
+    }
+
+    public static func heldContainerBox(_ crane: SandboxCrane) -> HarborBox {
+        HarborBox(center: [crane.positionX, containerBaseY + crane.spreaderLevel * levelHeight, crane.positionZ], size: containerSize)
     }
 }
 

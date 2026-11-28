@@ -97,7 +97,102 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, x: 0, z: 0, height: -0.5, seconds: 0.25))
         crane = session.roomSnapshot()!.world.cranes[0]
         XCTAssertEqual(crane.spreaderLevel, 2.75, accuracy: 0.00001)
-        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: player, x: -1, z: 0, height: 0, seconds: 0.25))
+        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, x: -1, z: 0, height: -0.5, seconds: 0.25))
+        crane = session.roomSnapshot()!.world.cranes[0]
+        XCTAssertEqual(crane.positionX, 3.0, accuracy: 0.00001)
+        XCTAssertEqual(crane.spreaderLevel, 2.5, accuracy: 0.00001)
+    }
+
+    func testTruckCollisionStopsMovementAndRequiresOwnerRepair() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let owner = room.world.players[0].id
+        let other = session.join(roomID: room.id, playerName: "B")!.world.players[1].id
+        XCTAssertTrue(session.claimCrane(playerID: owner))
+        var world = session.roomSnapshot()!.world
+        world.cranes[0].positionX = 3
+        world.cranes[0].positionZ = 1.5
+        world.cranes[0].spreaderLevel = 0
+        session.updateWorld(world)
+
+        for expectedDamage in 1...3 {
+            XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: owner, x: 1, z: 0, height: 0, seconds: 0.5))
+            var snapshot = session.roomSnapshot()!
+            XCTAssertEqual(snapshot.world.cranes[0].damage, expectedDamage)
+            XCTAssertEqual(snapshot.world.metrics.incidents, expectedDamage)
+            XCTAssertLessThanOrEqual(snapshot.world.cranes[0].positionX, 3.32501)
+            for _ in 0..<4 {
+                _ = session.moveCrane(craneID: "kraan-1", playerID: owner, x: 1, z: 0, height: 0, seconds: 0.5)
+            }
+            snapshot = session.roomSnapshot()!
+            XCTAssertEqual(snapshot.world.cranes[0].damage, expectedDamage)
+            if expectedDamage < 3 {
+                XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: owner, x: -1, z: 0, height: 0, seconds: 0.25))
+            }
+        }
+        let stopped = session.roomSnapshot()!.world.cranes[0]
+        XCTAssertTrue(stopped.needsRepair)
+        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: owner, direction: .left))
+        XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: owner, containerID: room.world.containers[0].id))
+        XCTAssertFalse(session.lowerContainer(craneID: "kraan-1", playerID: owner, destination: .truck))
+        XCTAssertFalse(session.repairCrane(craneID: "kraan-1", playerID: other))
+        XCTAssertTrue(session.repairCrane(craneID: "kraan-1", playerID: owner))
+        XCTAssertFalse(session.repairCrane(craneID: "kraan-1", playerID: owner))
+        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: owner, direction: .left))
+        XCTAssertEqual(session.roomSnapshot()!.world.cranes[0].damage, 0)
+    }
+
+    func testHeldContainerCannotPassThroughAnotherContainer() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let owner = room.world.players[0].id
+        XCTAssertTrue(session.claimCrane(playerID: owner))
+        var world = session.roomSnapshot()!.world
+        world.cranes[0].positionX = -3.5
+        world.cranes[0].positionZ = -4
+        world.cranes[0].spreaderLevel = 0
+        session.updateWorld(world)
+        XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: owner, containerID: room.world.containers[0].id))
+        world = session.roomSnapshot()!.world
+        world.cranes[0].positionX = -1.5
+        session.updateWorld(world)
+        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: owner, x: 1, z: 0, height: 0, seconds: 0.5))
+        let crane = session.roomSnapshot()!.world.cranes[0]
+        XCTAssertLessThanOrEqual(crane.positionX, -0.99999)
+        XCTAssertEqual(crane.damage, 1)
+        XCTAssertEqual(crane.heldContainerID, room.world.containers[0].id)
+        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: owner, x: -1, z: 0, height: 1, seconds: 0.25))
+        XCTAssertEqual(session.roomSnapshot()!.world.cranes[0].damage, 1)
+    }
+
+    func testExistingOverlapCanBeEscapedWithoutDamage() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        var world = session.roomSnapshot()!.world
+        world.cranes[0].positionX = 3.4
+        world.cranes[0].positionZ = 1.5
+        world.cranes[0].spreaderLevel = 0
+        session.updateWorld(world)
+        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, direction: .left))
+        XCTAssertEqual(session.roomSnapshot()!.world.cranes[0].damage, 0)
+    }
+
+    func testSimultaneousLiftCanEscapeAHorizontalCollision() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        var world = session.roomSnapshot()!.world
+        world.cranes[0].positionX = 3.32
+        world.cranes[0].positionZ = 1.5
+        world.cranes[0].spreaderLevel = 0
+        session.updateWorld(world)
+        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, x: 1, z: 0, height: 1, seconds: 0.25))
+        let crane = session.roomSnapshot()!.world.cranes[0]
+        XCTAssertGreaterThan(crane.spreaderLevel, 0.4)
+        XCTAssertEqual(crane.damage, 1)
     }
 
     func testRouteFollowsContainerAndEndsOnDelivery() {
@@ -183,7 +278,8 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: player, containerID: container.id))
         XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: player, x: 0, z: 0, height: -1, seconds: 0.5))
         move(session, player, .up, 3)
-        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: player, x: 0, z: 0, height: -1, seconds: 0.5))
+        XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, x: 0, z: 0, height: -1, seconds: 0.5))
+        move(session, player, .up, 1)
         move(session, player, .right, 6)
         move(session, player, .backward, 11)
         move(session, player, .down, 3)
@@ -247,7 +343,6 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertTrue(session.claimCrane(playerID: playerID))
         XCTAssertFalse(session.lowerContainer(craneID: "kraan-1", playerID: playerID, destination: .truck))
         XCTAssertEqual(session.roomSnapshot()?.world.cranes[0].heldContainerID, container.id)
-        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: playerID, direction: .right))
         move(session, playerID, .up, 3)
         move(session, playerID, .right, 13)
         move(session, playerID, .backward, 11)
@@ -294,7 +389,6 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: other, containerID: container.id))
         XCTAssertTrue(session.liftContainer(craneID: "kraan-1", playerID: owner, containerID: container.id))
         XCTAssertFalse(session.liftContainer(craneID: "kraan-1", playerID: owner, containerID: room.world.containers[1].id))
-        XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: owner, direction: .right))
         move(session, owner, .up, 3)
         XCTAssertFalse(session.moveCrane(craneID: "kraan-1", playerID: owner, direction: .up))
         move(session, owner, .right, 1)
@@ -336,6 +430,7 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertEqual(snapshot.world.containers.first(where: { $0.id == shortsea.id })?.destinationLevel, 0)
         XCTAssertEqual(snapshot.world.containers.first(where: { $0.id == barge.id })?.destinationLevel, 1)
         XCTAssertEqual(snapshot.world.deliveredCount, 2)
+        XCTAssertEqual(snapshot.world.metrics.incidents, 0)
     }
 
     func testRoomCapacityRejectsThirdPlayer() {

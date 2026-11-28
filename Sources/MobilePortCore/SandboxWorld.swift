@@ -405,6 +405,6 @@ public struct SandboxWorldMutation {
     public static func canSupport(container: SandboxContainer, world: SandboxWorld, destination: HarborDestination) -> Bool {
         guard let top = world.containers.filter({ $0.location == .destination(destination) })
             .max(by: { ($0.destinationLevel ?? 0) < ($1.destinationLevel ?? 0) }) else { return true }
-        return top.length == container.length
+        return !(top.length == .twentyFeet && container.length == .fortyFeet)
     }
 }

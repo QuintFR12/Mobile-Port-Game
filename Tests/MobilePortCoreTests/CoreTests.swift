@@ -384,7 +384,7 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertEqual(crane.damage, 1)
     }
 
-    func testFortyFootContainerCannotLandOnTwentyFootSupportOrWrongSpreader() {
+    func testStackingPreservesSizeRuleAndExactSpreaderMatch() {
         var world = SandboxWorld()
         world.containers[0].location = .destination(.train)
         world.containers[0].destinationLevel = 0
@@ -412,7 +412,7 @@ final class SandboxWorldTests: XCTestCase {
         world.containers[1].location = .crane
         world.cranes[0].heldContainerID = world.containers[1].id
         world.cranes[0].spreaderLength = .twentyFeet
-        XCTAssertEqual(SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", destination: .train), .unsupportedStack)
+        XCTAssertEqual(SandboxWorldMutation.validateDrop(world: world, craneID: "kraan-1", destination: .train), .valid)
     }
 
     func testRouteFollowsContainerAndEndsOnDelivery() {

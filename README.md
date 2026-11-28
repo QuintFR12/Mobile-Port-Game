@@ -73,6 +73,8 @@ Geteste onderwerpen: containers en lift/drops, room-capaciteit, matchmaking, hul
 4. Na het vergrendelen wijst dezelfde pijl naar de bestemming. Stuur tot de pijl groen is, laat de spreader zakken tot op de bestemming of bovenste container en kies **Ontgrendel container**.
 5. Herhaal met een volgende container. Met **Vraag hulp** kun je maximaal twee tijdelijke hulpverzoeken plaatsen.
 
+Op iPad vult de haven het scherm; de scorebalk staat bovenaan, met de thumbstick linksonder en de hoogteknoppen rechtsonder. Op iPhone blijft de bediening onder de haven staan. Verticaal scrollen is alleen actief wanneer de inhoud niet op het scherm past.
+
 Groen bevestigt alleen de horizontale positie; vergrendelen en lossen vereisen ook de juiste hoogte. De route is een voorstel, geen verplichte bestemming. Maximaal drie containers kunnen per bestemming worden gestapeld. De containerkleuren verwijzen naar het bronschip.
 
 De spreader en een vastgehouden container botsen met andere containers en de zichtbare vrachtwagencabine. De beweging stopt bij contact; herhaald aandrukken tegen hetzelfde obstakel telt niet telkens opnieuw als schade. Bij drie botsingen is de kraan geblokkeerd totdat de eigenaar **Repareer kraan (gratis)** kiest. Laat daarna de bediening los voordat je verdergaat. Scheepsblokken, kraanconstructie en andere decoratie zijn nog geen botsingsobjecten. Meldingen verschijnen tijdelijk boven de haven zonder de bediening te verschuiven.

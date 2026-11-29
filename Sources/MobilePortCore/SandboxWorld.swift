@@ -510,6 +510,16 @@ public enum LoadingValidation: Equatable, Sendable {
     case positionOccupied
 }
 
+public enum PickupResult: Equatable, Sendable {
+    case pickedUp(UUID)
+    case craneNotReady
+    case noContainer
+    case wrongHeight
+    case spreaderMismatch
+    case blocked
+    case ambiguous
+}
+
 public struct SandboxWorldMutation {
     public static let maxSpreaderLevel = 3
     public static let alignmentTolerance = 0.22
@@ -523,6 +533,36 @@ public struct SandboxWorldMutation {
                   let above = other.bargePosition, above.layer > position.layer else { return false }
             return position.overlaps(above, length: container.length, otherLength: other.length)
         }
+    }
+
+    public static func pickupCandidate(world: SandboxWorld, crane: SandboxCrane) -> PickupResult {
+        guard crane.phase == .selected, crane.heldContainerID == nil,
+              !crane.needsRepair, !crane.isSpreaderTransitioning else { return .craneNotReady }
+        let aligned = world.containers.filter { container in
+            guard let box = HarborGeometry.containerBox(container) else { return false }
+            return isAligned(crane, x: box.center.x, z: box.center.z)
+        }
+        guard !aligned.isEmpty else { return .noContainer }
+        let atHeight = aligned.filter { container in
+            guard let box = HarborGeometry.containerBox(container) else { return false }
+            let level = (box.center.y - HarborGeometry.containerBaseY) / HarborGeometry.levelHeight
+            return abs(crane.spreaderLevel - level) < 0.05
+        }
+        guard !atHeight.isEmpty else { return .wrongHeight }
+        let matching = atHeight.filter { $0.length == crane.spreaderLength }
+        guard !matching.isEmpty else { return .spreaderMismatch }
+        guard matching.count == 1, let candidate = matching.first,
+              let candidateBox = HarborGeometry.containerBox(candidate) else { return .ambiguous }
+        let heldBox = HarborGeometry.heldContainerBox(crane)
+        let blocked = world.containers.contains { other in
+            guard other.id != candidate.id, let box = HarborGeometry.containerBox(other) else { return false }
+            let overlapsFootprint = abs(candidateBox.center.x - box.center.x) < (candidateBox.size.x + box.size.x) / 2 - 0.00001
+                && abs(candidateBox.center.z - box.center.z) < (candidateBox.size.z + box.size.z) / 2 - 0.00001
+            return heldBox.intersects(box) || (overlapsFootprint && box.center.y > candidateBox.center.y)
+        }
+        guard !blocked, !heldBox.intersects(HarborGeometry.truckCab),
+              !isBlockedOnBarge(candidate, world: world) else { return .blocked }
+        return .pickedUp(candidate.id)
     }
 
     public static func isAligned(_ crane: SandboxCrane, with location: SandboxLocation) -> Bool {

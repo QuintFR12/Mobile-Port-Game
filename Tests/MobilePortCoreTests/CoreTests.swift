@@ -857,6 +857,94 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertEqual(snapshot?.world.contracts[0].progress, 1)
     }
 
+    func testDirectPickupAndRepositionFromQuayAndVehicle() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        let container = room.world.containers[1]
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        move(session, player, .forward, 6)
+        move(session, player, .down, 3)
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .pickedUp(container.id))
+        move(session, player, .up, 3)
+        move(session, player, .backward, 8)
+        move(session, player, .down, 3)
+        let quay = QuayPosition(x: 0, z: 0)
+        XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, at: quay))
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .pickedUp(container.id))
+        move(session, player, .up, 3)
+        move(session, player, .backward, 3)
+        move(session, player, .down, 3)
+        XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .backreach))
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .pickedUp(container.id))
+        XCTAssertEqual(session.roomSnapshot()?.world.cranes[0].heldContainerID, container.id)
+    }
+
+    func testDirectPickupRejectsWrongPositionHeightSizeAndAmbiguity() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        let forty = room.world.containers.first { $0.source == .deepsea && $0.length == .fortyFeet }!
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .noContainer)
+        var world = session.roomSnapshot()!.world
+        world.cranes[0].positionX = forty.sourcePosition.x
+        world.cranes[0].positionZ = forty.sourcePosition.z
+        session.updateWorld(world)
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .wrongHeight)
+        world.cranes[0].spreaderLevel = 0
+        session.updateWorld(world)
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .spreaderMismatch)
+        world.cranes[0].spreaderLength = .fortyFeet
+        var duplicate = SandboxContainer(source: .deepsea, location: .source(.deepsea), length: .fortyFeet)
+        world.containers.append(duplicate)
+        session.updateWorld(world)
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .ambiguous)
+        XCTAssertNil(session.roomSnapshot()?.world.cranes[0].heldContainerID)
+        duplicate.location = .crane
+        world.containers[world.containers.count - 1] = duplicate
+        session.updateWorld(world)
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: "other"), .craneNotReady)
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .pickedUp(forty.id))
+    }
+
+    func testDirectPickupRespectsStackBlockingAtQuayAndBarge() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        let lower = room.world.containers.first { $0.bargePosition?.row == 2 && $0.bargePosition?.layer == 1 }!
+        let upper = room.world.containers.first { $0.bargePosition?.row == 2 && $0.bargePosition?.layer == 2 }!
+        var world = session.roomSnapshot()!.world
+        world.cranes[0].positionX = lower.sourcePosition.x
+        world.cranes[0].positionZ = lower.sourcePosition.z
+        world.cranes[0].spreaderLevel = 0
+        session.updateWorld(world)
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .blocked)
+        world.cranes[0].spreaderLevel = 1
+        session.updateWorld(world)
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .pickedUp(upper.id))
+
+        world = session.roomSnapshot()!.world
+        let quay = QuayPosition(x: 0, z: 0)
+        let lowerIndex = world.containers.firstIndex { $0.id == lower.id }!
+        let upperIndex = world.containers.firstIndex { $0.id == upper.id }!
+        world.containers[lowerIndex].location = .quay(quay)
+        world.containers[lowerIndex].destinationLevel = 0
+        world.containers[upperIndex].location = .quay(quay)
+        world.containers[upperIndex].destinationLevel = 1
+        world.cranes[0].heldContainerID = nil
+        world.cranes[0].phase = .selected
+        world.cranes[0].positionX = quay.x
+        world.cranes[0].positionZ = quay.z
+        world.cranes[0].spreaderLevel = 0
+        session.updateWorld(world)
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .blocked)
+        world.cranes[0].spreaderLevel = 1
+        session.updateWorld(world)
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .pickedUp(upper.id))
+    }
+
     func testLiftAndDropStateMachine() {
         let session = InProcessSandboxSession(capacity: 2)
         let room = session.joinOrCreate(playerName: "A")

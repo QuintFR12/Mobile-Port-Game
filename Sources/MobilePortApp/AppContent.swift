@@ -22,7 +22,6 @@ final class SandboxViewModel: ObservableObject {
         didSet { statusRevision += 1 }
     }
     @Published var statusRevision = 0
-    @Published var selectedContainerID: UUID?
     @Published var selectedDestination: HarborDestination?
 
     init(session: InProcessSandboxSession = InProcessSandboxSession(capacity: 2)) {
@@ -55,34 +54,16 @@ final class SandboxViewModel: ObservableObject {
             return
         }
         refresh()
-        clearContainerSelection()
-        statusMessage = "Kies een container en bedien de kraan naar een losplek."
+        selectedDestination = nil
+        statusMessage = "Stuur de spreader boven een container en zak tot de bovenkant."
     }
 
     var playerID: String? { room?.world.players.first?.id }
     var crane: SandboxCrane? { room?.world.cranes.first }
     var hasCrane: Bool { playerID != nil && crane?.ownerPlayerID == playerID }
+    var selectedContainerID: UUID? { crane?.heldContainerID }
     var selectedContainer: SandboxContainer? {
         room?.world.containers.first(where: { $0.id == selectedContainerID })
-    }
-    var availableContainers: [SandboxContainer] {
-        room?.world.containers.filter {
-            if case .source = $0.location { return true }
-            return false
-        } ?? []
-    }
-
-    func selectContainer(_ container: SandboxContainer) {
-        guard hasCrane, crane?.heldContainerID == nil,
-              availableContainers.contains(where: { $0.id == container.id }),
-              case .source = container.location else { return }
-        if let room, SandboxWorldMutation.isBlockedOnBarge(container, world: room.world) {
-            statusMessage = "Er staat nog een container boven deze container. Kies eerst de container erboven."
-            return
-        }
-        selectedContainerID = container.id
-        selectedDestination = SandboxWorldMutation.suggestedDestination(for: container.source)
-        statusMessage = "Container gekozen. De voorgestelde bestemming is optioneel; je kunt ook op een vrije kadeplek lossen."
     }
 
     func move(x: Double, z: Double, height: Double, seconds: Double) {
@@ -118,7 +99,7 @@ final class SandboxViewModel: ObservableObject {
             return false
         }
         refresh()
-        statusMessage = "Spreader schuift uit naar \(length.title)."
+        statusMessage = "Spreader wordt ingesteld op \(length.title)."
         return true
     }
 
@@ -129,20 +110,26 @@ final class SandboxViewModel: ObservableObject {
     }
 
     func lift() {
-        guard let playerID, let container = selectedContainer,
-              session.liftContainer(craneID: "kraan-1", playerID: playerID, containerID: container.id) else {
-            if let container = selectedContainer, let room,
-               SandboxWorldMutation.isBlockedOnBarge(container, world: room.world) {
-                statusMessage = "Er staat nog een container boven deze container. Kies eerst de container erboven."
-            } else if let container = selectedContainer, crane?.spreaderLength != container.length {
-                statusMessage = "Deze container is \(container.length.title). Stel de spreader in op \(container.length.title)."
-            } else {
-                statusMessage = "Zet de spreader boven de gekozen container en zak tot de bovenkant."
-            }
-            return
+        guard let playerID else { return }
+        switch session.liftContainerAtSpreader(craneID: "kraan-1", playerID: playerID) {
+        case .pickedUp(let id):
+            refresh()
+            guard let container = room?.world.containers.first(where: { $0.id == id }) else { return }
+            selectedDestination = SandboxWorldMutation.suggestedDestination(for: container.source)
+            statusMessage = "Container \(container.length.title) vergrendeld. Kies zelf een vrije losplek."
+        case .noContainer:
+            statusMessage = "Er staat geen container recht onder de spreader."
+        case .wrongHeight:
+            statusMessage = "Breng de spreader op de bovenkant van de container."
+        case .spreaderMismatch:
+            statusMessage = "De spreadermaat past niet. Kies 20ft of 40ft passend bij de container."
+        case .blocked:
+            statusMessage = "De container is geblokkeerd door andere lading of een obstakel."
+        case .ambiguous:
+            statusMessage = "Meerdere containers liggen onder de spreader. Verplaats de spreader nauwkeuriger."
+        case .craneNotReady:
+            statusMessage = "Vergrendelen niet mogelijk. Controleer de kraan en spreader."
         }
-        refresh()
-        statusMessage = "Container van \(container.source.title) vergrendeld."
     }
 
     func selectDestination(_ destination: HarborDestination) {
@@ -196,7 +183,7 @@ final class SandboxViewModel: ObservableObject {
         }
         refresh()
         let droppedLocation = room?.world.containers.first(where: { $0.id == container.id })?.location
-        clearContainerSelection()
+        selectedDestination = nil
         if case .quay? = droppedLocation {
             statusMessage = "Container neergezet op de kade."
         } else if case .destination(let destination)? = droppedLocation {
@@ -206,10 +193,6 @@ final class SandboxViewModel: ObservableObject {
         }
     }
 
-    private func clearContainerSelection() {
-        selectedContainerID = nil
-        selectedDestination = nil
-    }
 }
 
 struct SandboxLobbyView: View {
@@ -272,15 +255,6 @@ struct LobbyView: View {
             Spacer()
         }
         .padding()
-    }
-}
-
-private extension SandboxContainer {
-    var selectionLabel: String {
-        if let position = bargePosition, source == .barge {
-            return "\(source.title) · positie \(position.slot), rij \(position.row), laag \(position.layer) · \(length.title)"
-        }
-        return "\(source.title) · vak \(sourceSlot + 1) · \(length.title)"
     }
 }
 
@@ -434,22 +408,12 @@ struct SandboxWorldView: View {
     @ViewBuilder
     private var ipadAssignmentChoices: some View {
         if let container = model.selectedContainer, let destination = model.selectedDestination {
-            Text("\(container.selectionLabel) → \(destination.title)")
+            Text("Vast: \(container.length.title) · \(destination.title) (optioneel)")
                 .font(.headline)
                 .foregroundStyle(.white)
         } else {
-            Text("Kies een container om te verplaatsen.").foregroundStyle(.white)
+            Text("Stuur de spreader boven een container en vergrendel.").foregroundStyle(.white)
         }
-        Menu {
-            ForEach(model.availableContainers) { container in
-                Button(container.selectionLabel) { model.selectContainer(container) }
-            }
-        } label: {
-            Label("Container kiezen", systemImage: "shippingbox")
-        }
-        .disabled(model.crane?.heldContainerID != nil || model.availableContainers.isEmpty)
-        .buttonStyle(.bordered)
-
         Menu {
             ForEach(HarborDestination.allCases, id: \.self) { destination in
                 Button(destination.title) { model.selectDestination(destination) }
@@ -483,7 +447,7 @@ struct SandboxWorldView: View {
                     Button(crane.heldContainerID == nil ? "Vergrendel container" : "Ontgrendel container") {
                         if crane.heldContainerID == nil { model.lift() } else { model.lower() }
                     }
-                    .disabled(model.selectedContainer == nil || crane.needsRepair)
+                    .disabled(crane.needsRepair || crane.isSpreaderTransitioning)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                 }
@@ -631,12 +595,12 @@ struct SandboxWorldView: View {
                 .frame(maxWidth: .infinity)
         } else {
             VStack(spacing: 12) {
-                if model.crane?.heldContainerID == nil {
-                    sourceSelection
-                }
-
                 if let container = model.selectedContainer, let destination = model.selectedDestination {
                     assignmentControls(container: container, destination: destination)
+                } else {
+                    Text("Stuur de spreader boven een container en vergrendel.")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.8))
                 }
 
                 if let crane = model.crane {
@@ -647,39 +611,9 @@ struct SandboxWorldView: View {
         }
     }
 
-    private var sourceSelection: some View {
-        VStack(spacing: 8) {
-            if model.availableContainers.isEmpty {
-                Text("Geen containers beschikbaar.")
-                    .foregroundStyle(.white.opacity(0.8))
-            } else {
-                Text("Kies een container om te verplaatsen")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.8))
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(model.availableContainers) { container in
-                            Button(model.selectedContainerID == container.id
-                                   ? "Gekozen: \(container.selectionLabel)"
-                                   : container.selectionLabel) {
-                                model.selectContainer(container)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.large)
-                            .tint(model.selectedContainerID == container.id ? .yellow : .cyan)
-                        }
-                    }
-                    .padding(.horizontal, 4)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
     private func assignmentControls(container: SandboxContainer, destination: HarborDestination) -> some View {
         VStack(spacing: 8) {
-            Text("Container: \(container.source.title) \(container.length.title) · voorgestelde plek: \(destination.title)")
+            Text("Vast: \(container.length.title) · herkomst \(container.source.title) · voorstel: \(destination.title)")
                 .font(.headline)
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
@@ -743,7 +677,7 @@ struct SandboxWorldView: View {
             Button(crane.heldContainerID == nil ? "Vergrendel container" : "Ontgrendel container") {
                 if crane.heldContainerID == nil { model.lift() } else { model.lower() }
             }
-            .disabled(model.selectedContainer == nil || crane.needsRepair || crane.isSpreaderTransitioning)
+            .disabled(crane.needsRepair || crane.isSpreaderTransitioning)
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
         }

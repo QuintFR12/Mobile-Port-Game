@@ -260,19 +260,21 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
     }
 
     public func liftContainer(craneID: String, playerID: String, containerID: UUID) -> Bool {
-        guard let activeRoomID, var room = rooms[activeRoomID] else { return false }
-        guard var crane = room.world.cranes.first(where: { $0.id == craneID }),
-              crane.ownerPlayerID == playerID,
-              !crane.needsRepair,
-              crane.phase == .selected,
-              crane.heldContainerID == nil,
-              !crane.isSpreaderTransitioning,
-              var container = room.world.containers.first(where: { $0.id == containerID }),
-              case .source = container.location,
-              !SandboxWorldMutation.isBlockedOnBarge(container, world: room.world),
-              crane.spreaderLength == container.length,
-              SandboxWorldMutation.isAligned(crane, x: container.sourcePosition.x, z: container.sourcePosition.z),
-              abs(crane.spreaderLevel - Double(container.sourceLevel)) < 0.05 else { return false }
+        liftContainerAtSpreader(craneID: craneID, playerID: playerID, expectedID: containerID) == .pickedUp(containerID)
+    }
+
+    public func liftContainerAtSpreader(craneID: String, playerID: String) -> PickupResult {
+        liftContainerAtSpreader(craneID: craneID, playerID: playerID, expectedID: nil)
+    }
+
+    private func liftContainerAtSpreader(craneID: String, playerID: String, expectedID: UUID?) -> PickupResult {
+        guard let activeRoomID, var room = rooms[activeRoomID],
+              var crane = room.world.cranes.first(where: { $0.id == craneID }),
+              crane.ownerPlayerID == playerID else { return .craneNotReady }
+        let result = SandboxWorldMutation.pickupCandidate(world: room.world, crane: crane)
+        guard case .pickedUp(let containerID) = result else { return result }
+        guard expectedID == nil || expectedID == containerID else { return .noContainer }
+        guard var container = room.world.containers.first(where: { $0.id == containerID }) else { return .noContainer }
         crane.phase = .lifting
         crane.heldContainerID = containerID
         container.location = .crane
@@ -284,7 +286,7 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
             room.world.containers[containerIndex] = container
         }
         rooms[activeRoomID] = room
-        return true
+        return .pickedUp(containerID)
     }
 
     public func addHelpRequest(playerID: String, kind: HelpRequestKind) -> Bool {

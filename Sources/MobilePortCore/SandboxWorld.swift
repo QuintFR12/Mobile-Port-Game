@@ -43,6 +43,7 @@ public enum SandboxLocation: Hashable, Codable, Sendable {
     case crane
     case destination(HarborDestination)
     case quay(QuayPosition)
+    case truckTransit
 
     public var title: String {
         switch self {
@@ -50,6 +51,7 @@ public enum SandboxLocation: Hashable, Codable, Sendable {
         case .crane: return "Kraan"
         case .destination(let destination): return destination.title
         case .quay: return "Kade"
+        case .truckTransit: return "Onderweg met vrachtwagen"
         }
     }
 
@@ -70,6 +72,8 @@ public enum SandboxLocation: Hashable, Codable, Sendable {
         case .quay(let position):
             return (position.x, position.z)
         case .crane:
+            return nil
+        case .truckTransit:
             return nil
         }
     }
@@ -237,6 +241,15 @@ public enum HarborGeometry {
     public static let containerBaseY = 0.505
     public static let levelHeight = 0.55
 
+    public static func truckCab(in world: SandboxWorld) -> HarborBox? {
+        guard world.truckMotionPhase != .away else { return nil }
+        let offset = world.truckMotionPhase.horizontalOffset(progress: world.truckMotionProgress)
+        return HarborBox(
+            center: [truckCab.center.x + offset, truckCab.center.y, truckCab.center.z],
+            size: truckCab.size
+        )
+    }
+
     public static func isReachableQuayPosition(_ position: QuayPosition, length: ContainerLength) -> Bool {
         let halfLength = containerSize(length).x / 2
         let halfDepth = containerSize(length).z / 2
@@ -268,6 +281,8 @@ public enum HarborGeometry {
             point = destinationPoint
             level = container.destinationLevel ?? 0
         case .crane:
+            return nil
+        case .truckTransit:
             return nil
         }
         return HarborBox(
@@ -388,6 +403,34 @@ public struct HarborUpgradeDecision: Identifiable, Codable, Equatable, Sendable 
     }
 }
 
+public struct TruckDeliveryMission: Codable, Equatable, Sendable {
+    public let targetContainerID: UUID
+    public var isCompleted: Bool
+
+    public init(targetContainerID: UUID, isCompleted: Bool = false) {
+        self.targetContainerID = targetContainerID
+        self.isCompleted = isCompleted
+    }
+}
+
+public enum TruckMotionPhase: String, Codable, Equatable, Sendable {
+    case ready
+    case departingLoaded
+    case departingEmpty
+    case away
+    case arrivingEmpty
+
+    public func horizontalOffset(progress: Double) -> Double {
+        let progress = min(1, max(0, progress))
+        return switch self {
+        case .ready: 0
+        case .departingLoaded, .departingEmpty: 12 * progress
+        case .away: 12
+        case .arrivingEmpty: 12 * (1 - progress)
+        }
+    }
+}
+
 public struct SandboxWorld: Codable, Equatable, Sendable {
     public var players: [SandboxPlayer]
     public var cranes: [SandboxCrane]
@@ -397,8 +440,11 @@ public struct SandboxWorld: Codable, Equatable, Sendable {
     public var metrics: HarborMetrics
     public var contracts: [SharedContract]
     public var upgradeDecisions: [HarborUpgradeDecision]
+    public var truckDeliveryMission: TruckDeliveryMission?
+    public var truckMotionPhase: TruckMotionPhase
+    public var truckMotionProgress: Double
 
-    public init() {
+    public init(includeIncomingTruckCargo: Bool = false) {
         players = []
         cranes = [SandboxCrane(id: "kraan-1", positionX: 0)]
         let bargeContainer = SandboxContainer(source: .barge, location: .source(.barge), bargePosition: BargePosition(row: 1, slot: 7, layer: 1))
@@ -410,6 +456,15 @@ public struct SandboxWorld: Codable, Equatable, Sendable {
         let bargeUpper = SandboxContainer(source: .barge, location: .source(.barge), bargePosition: BargePosition(row: 2, slot: 7, layer: 2))
         let bargeForty = SandboxContainer(source: .barge, location: .source(.barge), length: .fortyFeet, bargePosition: BargePosition(row: 3, slot: 7, layer: 1))
         containers = [bargeContainer, shortseaContainer, deepseaFortyFoot, deepseaTwentyFoot, deepseaRemainingCargo, bargeLower, bargeUpper, bargeForty]
+        if includeIncomingTruckCargo {
+            var incomingTruckContainer = SandboxContainer(source: .deepsea, location: .destination(.truck), sourceSlot: 3)
+            incomingTruckContainer.destinationLevel = 0
+            incomingTruckContainer.loadingStatus = "Aangekomen"
+            containers.append(incomingTruckContainer)
+        }
+        truckDeliveryMission = TruckDeliveryMission(targetContainerID: shortseaContainer.id)
+        truckMotionPhase = .ready
+        truckMotionProgress = 0
         deliveredCount = 0
         helpRequests = []
         metrics = HarborMetrics()
@@ -508,6 +563,7 @@ public enum LoadingValidation: Equatable, Sendable {
     case unsupportedStack
     case dropZoneUnavailable
     case positionOccupied
+    case truckUnavailable
 }
 
 public enum PickupResult: Equatable, Sendable {
@@ -518,6 +574,7 @@ public enum PickupResult: Equatable, Sendable {
     case spreaderMismatch
     case blocked
     case ambiguous
+    case truckUnavailable
 }
 
 public struct SandboxWorldMutation {
@@ -553,6 +610,10 @@ public struct SandboxWorldMutation {
         guard !matching.isEmpty else { return .spreaderMismatch }
         guard matching.count == 1, let candidate = matching.first,
               let candidateBox = HarborGeometry.containerBox(candidate) else { return .ambiguous }
+        if candidate.location == .destination(.truck), crane.spreaderLevel <= 1,
+           world.truckMotionPhase != .ready {
+            return .truckUnavailable
+        }
         let heldBox = HarborGeometry.heldContainerBox(crane)
         let blocked = world.containers.contains { other in
             guard other.id != candidate.id, let box = HarborGeometry.containerBox(other) else { return false }
@@ -560,7 +621,7 @@ public struct SandboxWorldMutation {
                 && abs(candidateBox.center.z - box.center.z) < (candidateBox.size.z + box.size.z) / 2 - 0.00001
             return heldBox.intersects(box) || (overlapsFootprint && box.center.y > candidateBox.center.y)
         }
-        guard !blocked, !heldBox.intersects(HarborGeometry.truckCab),
+        guard !blocked, !(HarborGeometry.truckCab(in: world).map(heldBox.intersects) ?? false),
               !isBlockedOnBarge(candidate, world: world) else { return .blocked }
         return .pickedUp(candidate.id)
     }
@@ -605,7 +666,7 @@ public struct SandboxWorldMutation {
                   canSupport(container: container, on: top) else { return nil }
             level = topLevel + 1
         }
-        guard !quayPositionIntersectsTruckCab(position, length: container.length, level: level) else { return nil }
+        guard !quayPositionIntersectsTruckCab(world: world, position, length: container.length, level: level) else { return nil }
         return level
     }
 
@@ -621,6 +682,9 @@ public struct SandboxWorldMutation {
         }
         guard !crane.isSpreaderTransitioning else { return .equipmentTransitioning }
         guard crane.spreaderLength == container.length else { return .spreaderMismatch }
+        if isAligned(crane, with: .destination(.truck)), world.truckMotionPhase != .ready {
+            return .truckUnavailable
+        }
 
         if let destination = HarborDestination.allCases.first(where: {
             isAligned(crane, x: position.x, z: position.z)
@@ -634,7 +698,7 @@ public struct SandboxWorldMutation {
         guard let level = quayDropLevel(world: world, position: position, container: container) else {
             let overlapping = overlappingContainers(world: world, position: position, container: container)
             if overlapping.isEmpty,
-               quayPositionIntersectsTruckCab(position, length: container.length, level: 0) {
+               quayPositionIntersectsTruckCab(world: world, position, length: container.length, level: 0) {
                 return .positionOccupied
             }
             if isSameQuayStack(overlapping, at: position),
@@ -660,6 +724,7 @@ public struct SandboxWorldMutation {
         }
         guard !crane.isSpreaderTransitioning else { return .equipmentTransitioning }
         guard crane.spreaderLength == container.length else { return .spreaderMismatch }
+        if destination == .truck, world.truckMotionPhase != .ready { return .truckUnavailable }
         let stackHeight = stackHeight(world: world, destination: destination)
         guard stackHeight < maxSpreaderLevel else { return .destinationUnavailable }
         guard destinationCanSupport(container: container, world: world, destination: destination) else { return .unsupportedStack }
@@ -698,6 +763,7 @@ public struct SandboxWorldMutation {
     }
 
     private static func quayPositionIntersectsTruckCab(
+        world: SandboxWorld,
         _ position: QuayPosition,
         length: ContainerLength,
         level: Int
@@ -710,7 +776,7 @@ public struct SandboxWorldMutation {
             ],
             size: HarborGeometry.containerSize(length)
         )
-        return HarborGeometry.truckCab.intersects(candidate)
+        return HarborGeometry.truckCab(in: world)?.intersects(candidate) ?? false
     }
 
     private static func isSameQuayStack(_ containers: [SandboxContainer], at position: QuayPosition) -> Bool {

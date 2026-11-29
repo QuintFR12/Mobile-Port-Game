@@ -24,7 +24,7 @@ final class SandboxViewModel: ObservableObject {
     @Published var statusRevision = 0
     @Published var selectedDestination: HarborDestination?
 
-    init(session: InProcessSandboxSession = InProcessSandboxSession(capacity: 2)) {
+    init(session: InProcessSandboxSession = InProcessSandboxSession(capacity: 2, includeIncomingTruckCargo: true)) {
         self.session = session
     }
 
@@ -55,7 +55,7 @@ final class SandboxViewModel: ObservableObject {
         }
         refresh()
         selectedDestination = nil
-        statusMessage = "Stuur de spreader boven een container en zak tot de bovenkant."
+        statusMessage = "Stuur de spreader boven een container en zak tot de bovenkant. Er staat ook een geladen vrachtwagen klaar."
     }
 
     var playerID: String? { room?.world.players.first?.id }
@@ -127,8 +127,25 @@ final class SandboxViewModel: ObservableObject {
             statusMessage = "De container is geblokkeerd door andere lading of een obstakel."
         case .ambiguous:
             statusMessage = "Meerdere containers liggen onder de spreader. Verplaats de spreader nauwkeuriger."
+        case .truckUnavailable:
+            statusMessage = "De vrachtwagen is onderweg. Wacht tot de volgende vrachtwagen stilstaat."
         case .craneNotReady:
             statusMessage = "Vergrendelen niet mogelijk. Controleer de kraan en spreader."
+        }
+    }
+
+    func advanceTruckMotion(seconds: Double) {
+        guard let previousPhase = room?.world.truckMotionPhase,
+              session.advanceTruckMotion(seconds: seconds) else { return }
+        refresh()
+        guard previousPhase == .departingLoaded || previousPhase == .departingEmpty,
+              room?.world.truckMotionPhase == .away else { return }
+        if room?.world.truckDeliveryMission?.isCompleted == true {
+            statusMessage = "Vrachtwagen vertrokken met de missiecontainer. Missie afgerond!"
+        } else if previousPhase == .departingEmpty {
+            statusMessage = "Vrachtwagen vertrokken na het lossen."
+        } else {
+            statusMessage = "Vrachtwagen vertrokken met de container."
         }
     }
 
@@ -176,6 +193,8 @@ final class SandboxViewModel: ObservableObject {
                 statusMessage = "De spreadermaat moet overeenkomen met de container."
             case .equipmentTransitioning:
                 statusMessage = "Wacht tot de spreader is uitgeschoven of ingetrokken."
+            case .truckUnavailable:
+                statusMessage = "De vrachtwagen is onderweg. Wacht tot hij stilstaat."
             default:
                 statusMessage = "Zet de spreader op een vrije plek en zak tot de loshoogte."
             }
@@ -186,6 +205,8 @@ final class SandboxViewModel: ObservableObject {
         selectedDestination = nil
         if case .quay? = droppedLocation {
             statusMessage = "Container neergezet op de kade."
+        } else if case .truckTransit? = droppedLocation {
+            statusMessage = "Container geladen. De vrachtwagen rijdt weg met de lading."
         } else if case .destination(let destination)? = droppedLocation {
             statusMessage = "Container neergezet op \(destination.title)."
         } else {
@@ -311,10 +332,12 @@ struct SandboxWorldView: View {
         }
         .onReceive(motionTimer) { now in
             defer { lastTick = now }
-            guard scenePhase == .active, !showHelp, model.hasCrane, model.crane?.needsRepair == false,
-                  let previous = lastTick else { return }
+            guard scenePhase == .active, !showHelp, let previous = lastTick else { return }
+            let delta = min(now.timeIntervalSince(previous), 0.1)
+            model.advanceTruckMotion(seconds: delta)
+            guard model.hasCrane, model.crane?.needsRepair == false else { return }
             if model.crane?.isSpreaderTransitioning == true {
-                model.advanceSpreaderTransition(seconds: min(now.timeIntervalSince(previous), 0.1))
+                model.advanceSpreaderTransition(seconds: delta)
                 return
             }
             if requiresRelease {
@@ -325,7 +348,7 @@ struct SandboxWorldView: View {
             let z = input.z
             let height = input.height
             guard x != 0 || z != 0 || height != 0 else { return }
-            model.move(x: x, z: z, height: height, seconds: min(now.timeIntervalSince(previous), 0.1))
+            model.move(x: x, z: z, height: height, seconds: delta)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { resetInput += 1; lastTick = nil; requiresRelease = true }
@@ -393,15 +416,45 @@ struct SandboxWorldView: View {
 
     @ViewBuilder
     private var ipadAssignment: some View {
-        if model.hasCrane {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) { ipadAssignmentChoices }
-                VStack(spacing: 6) { ipadAssignmentChoices }
+        VStack(spacing: 6) {
+            if model.hasCrane {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { ipadAssignmentChoices }
+                    VStack(spacing: 6) { ipadAssignmentChoices }
+                }
+            } else {
+                Button("Neem kraan in gebruik") { model.claimCrane() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
             }
-        } else {
-            Button("Neem kraan in gebruik") { model.claimCrane() }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+            missionCard
+        }
+    }
+
+    @ViewBuilder
+    private var missionCard: some View {
+        if let mission = room.world.truckDeliveryMission,
+           let container = room.world.containers.first(where: { $0.id == mission.targetContainerID }) {
+            HStack(spacing: 8) {
+                Image(systemName: mission.isCompleted ? "checkmark.circle.fill" : "star.circle.fill")
+                    .foregroundStyle(mission.isCompleted ? .green : .yellow)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(mission.isCompleted ? "Missie afgerond" : "Missie · optioneel")
+                        .font(.caption.bold())
+                    Text("\(container.source.title) \(container.length.title) → vrachtwagen")
+                        .font(.caption)
+                }
+                Spacer(minLength: 4)
+                Text(mission.isCompleted ? "1/1" : "0/1")
+                    .font(.caption.bold())
+                    .monospacedDigit()
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(Text(verbatim: "Optionele missie: verplaats de gemarkeerde \(container.source.title)-container van \(container.length.title) naar de vrachtwagen. Voortgang \(mission.isCompleted ? 1 : 0) van 1."))
         }
     }
 
@@ -709,6 +762,7 @@ struct SandboxWorldView: View {
 
     private var dashboardAndHelp: some View {
         VStack(spacing: 10) {
+            missionCard
             dashboardMetrics
             helpRequestControls
         }
@@ -979,17 +1033,30 @@ struct HarborScene: View {
 
             for destination in HarborDestination.allCases {
                 guard let point = SandboxLocation.destination(destination).position else { continue }
+                if destination == .truck { continue }
                 worldEntity.addChild(HarborScene.makeBox(
                     [2.2, 0.23, 1.4],
                     [Float(point.x), 0.115, Float(point.z)],
                     HarborScene.destinationColor(destination)
                 ))
             }
-            let cab = HarborGeometry.truckCab
-            worldEntity.addChild(HarborScene.makeBox(
-                SIMD3<Float>(cab.size), SIMD3<Float>(cab.center),
+            let truckRig = Entity()
+            truckRig.name = "truck-rig"
+            truckRig.position = [
+                3 + Float(world.truckMotionPhase.horizontalOffset(progress: world.truckMotionProgress)),
+                0,
+                1.5
+            ]
+            truckRig.addChild(HarborScene.makeBox(
+                [2.2, 0.23, 1.4], [0, 0.115, 0],
+                HarborScene.destinationColor(.truck)
+            ))
+            truckRig.addChild(HarborScene.makeBox(
+                [Float(HarborGeometry.truckCab.size.x), Float(HarborGeometry.truckCab.size.y), Float(HarborGeometry.truckCab.size.z)],
+                [1.6, Float(HarborGeometry.truckCab.center.y), 0],
                 UIColor(red: 0.85, green: 0.35, blue: 0.18, alpha: 1)
             ))
+            worldEntity.addChild(truckRig)
             worldEntity.addChild(HarborScene.makeCommandBoard(metrics: world.metrics))
 
             let cranePosition = world.cranes.first?.positionX ?? 0
@@ -1010,6 +1077,8 @@ struct HarborScene: View {
             let cranePosition = world.cranes.first?.positionX ?? 0
             let craneZ = world.cranes.first?.positionZ ?? -1
             let level = world.cranes.first?.spreaderLevel ?? 3
+            guard let truckRig = worldEntity.children.first(where: { $0.name == "truck-rig" }) else { return }
+            truckRig.position.x = 3 + Float(world.truckMotionPhase.horizontalOffset(progress: world.truckMotionProgress))
             if let crane = worldEntity.children.first(where: { $0.name == "live-crane" }) {
                 HarborScene.updateCrane(crane, positionX: Float(cranePosition), positionZ: Float(craneZ), level: level,
                                         length: world.cranes.first?.visibleSpreaderLength ?? 1)
@@ -1018,25 +1087,57 @@ struct HarborScene: View {
 
             for container in world.containers {
                 let position: SIMD3<Float>
+                let ridesTruck: Bool
                 switch container.location {
                 case .source:
                     let point = container.sourcePosition
                     position = [Float(point.x), Float(HarborGeometry.containerBaseY + Double(container.sourceLevel) * HarborGeometry.levelHeight), Float(point.z)]
+                    ridesTruck = false
                 case .crane:
                     position = [Float(cranePosition), Float(HarborGeometry.containerBaseY + level * HarborGeometry.levelHeight), Float(craneZ)]
+                    ridesTruck = false
+                case .destination(.truck):
+                    position = [0, Float(HarborGeometry.containerBaseY + Double(container.destinationLevel ?? 0) * HarborGeometry.levelHeight), 0]
+                    ridesTruck = true
+                case .truckTransit:
+                    guard world.truckMotionPhase == .departingLoaded else {
+                        truckRig.children.first(where: { $0.name == "container-\(container.id.uuidString)" })?.removeFromParent()
+                        continue
+                    }
+                    position = [0, Float(HarborGeometry.containerBaseY + Double(container.destinationLevel ?? 0) * HarborGeometry.levelHeight), 0]
+                    ridesTruck = true
                 case .destination, .quay:
                     guard let point = container.location.position else { continue }
                     position = [Float(point.x), Float(HarborGeometry.containerBaseY + Double(container.destinationLevel ?? 0) * HarborGeometry.levelHeight), Float(point.z)]
+                    ridesTruck = false
                 }
                 let name = "container-\(container.id.uuidString)"
                 let entity: Entity
-                if let existing = worldEntity.children.first(where: { $0.name == name }) {
+                if let existing = truckRig.children.first(where: { $0.name == name })
+                    ?? worldEntity.children.first(where: { $0.name == name }) {
                     entity = existing
-                    entity.position = position
                 } else {
                     entity = HarborScene.makeBox(SIMD3<Float>(HarborGeometry.containerSize(container.length)), position, HarborScene.containerColor(container.source))
                     entity.name = name
+                }
+                if ridesTruck {
+                    if entity.parent !== truckRig {
+                        entity.removeFromParent()
+                        truckRig.addChild(entity)
+                    }
+                } else if entity.parent !== worldEntity {
+                    entity.removeFromParent()
                     worldEntity.addChild(entity)
+                }
+                entity.position = position
+                let isMissionTarget = world.truckDeliveryMission?.targetContainerID == container.id
+                    && world.truckDeliveryMission?.isCompleted == false
+                if isMissionTarget, entity.children.first(where: { $0.name == "mission-tag" }) == nil {
+                    let tag = HarborScene.makeBox([0.38, 0.07, 0.38], [0, 0.32, 0], .systemYellow)
+                    tag.name = "mission-tag"
+                    entity.addChild(tag)
+                } else if !isMissionTarget {
+                    entity.children.first(where: { $0.name == "mission-tag" })?.removeFromParent()
                 }
             }
             var markerPosition: SIMD3<Float>?
@@ -1049,6 +1150,7 @@ struct HarborScene: View {
                 case .destination, .quay:
                     height = Float(HarborGeometry.containerBaseY + 0.55 + Double(route.targetLevel) * HarborGeometry.levelHeight)
                 case .crane: height = 1.0
+                case .truckTransit: height = 1.0
                 }
                 markerPosition = [Float(point.x), height, Float(point.z)]
             }

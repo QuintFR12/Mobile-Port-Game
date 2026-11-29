@@ -27,11 +27,13 @@ public protocol SandboxSessionProtocol: AnyObject {
 public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked Sendable {
     public var activeRoomID: String?
     public let capacity: Int
+    private let includeIncomingTruckCargo: Bool
     private var rooms: [String: SandboxRoom]
     private var nextRoomNumber: Int
 
-    public init(capacity: Int = 2) {
+    public init(capacity: Int = 2, includeIncomingTruckCargo: Bool = false) {
         self.capacity = max(1, capacity)
+        self.includeIncomingTruckCargo = includeIncomingTruckCargo
         rooms = [:]
         nextRoomNumber = 1
     }
@@ -43,7 +45,7 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         }
         let roomID = String(format: "PORT-%03d", nextRoomNumber)
         nextRoomNumber += 1
-        var room = SandboxRoom(id: roomID, capacity: capacity)
+        var room = SandboxRoom(id: roomID, capacity: capacity, world: SandboxWorld(includeIncomingTruckCargo: includeIncomingTruckCargo))
         room.world.players.append(SandboxPlayer(id: UUID().uuidString, name: playerName, positionX: -1.5))
         rooms[roomID] = room
         activeRoomID = roomID
@@ -190,7 +192,10 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
     }
 
     private func collisionObstacles(world: SandboxWorld) -> [(String, HarborBox)] {
-        var obstacles: [(String, HarborBox)] = [("vrachtwagencabine", HarborGeometry.truckCab)]
+        var obstacles: [(String, HarborBox)] = []
+        if let truckCab = HarborGeometry.truckCab(in: world) {
+            obstacles.append(("vrachtwagencabine", truckCab))
+        }
         for container in world.containers {
             if let box = HarborGeometry.containerBox(container) {
                 obstacles.append(("container-\(container.id.uuidString)", box))
@@ -267,6 +272,43 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         liftContainerAtSpreader(craneID: craneID, playerID: playerID, expectedID: nil)
     }
 
+    @discardableResult
+    public func advanceTruckMotion(seconds: Double) -> Bool {
+        guard seconds.isFinite, seconds > 0,
+              let activeRoomID, var room = rooms[activeRoomID] else { return false }
+        let delta = min(seconds, 0.1)
+        switch room.world.truckMotionPhase {
+        case .ready:
+            return false
+        case .departingLoaded, .departingEmpty:
+            room.world.truckMotionProgress = min(1, room.world.truckMotionProgress + delta)
+            if room.world.truckMotionProgress >= 1 - 0.000001 {
+                room.world.truckMotionProgress = 1
+                if room.world.truckMotionPhase == .departingLoaded,
+                   var mission = room.world.truckDeliveryMission,
+                   room.world.containers.contains(where: {
+                       $0.id == mission.targetContainerID && $0.location == .truckTransit
+                   }) {
+                    mission.isCompleted = true
+                    room.world.truckDeliveryMission = mission
+                }
+                room.world.truckMotionPhase = .away
+                room.world.truckMotionProgress = 0
+            }
+        case .away:
+            room.world.truckMotionPhase = .arrivingEmpty
+            room.world.truckMotionProgress = 0
+        case .arrivingEmpty:
+            room.world.truckMotionProgress = min(1, room.world.truckMotionProgress + delta)
+            if room.world.truckMotionProgress >= 1 - 0.000001 {
+                room.world.truckMotionPhase = .ready
+                room.world.truckMotionProgress = 0
+            }
+        }
+        rooms[activeRoomID] = room
+        return true
+    }
+
     private func liftContainerAtSpreader(craneID: String, playerID: String, expectedID: UUID?) -> PickupResult {
         guard let activeRoomID, var room = rooms[activeRoomID],
               var crane = room.world.cranes.first(where: { $0.id == craneID }),
@@ -275,6 +317,7 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         guard case .pickedUp(let containerID) = result else { return result }
         guard expectedID == nil || expectedID == containerID else { return .noContainer }
         guard var container = room.world.containers.first(where: { $0.id == containerID }) else { return .noContainer }
+        let wasOnTruck = container.location == .destination(.truck)
         crane.phase = .lifting
         crane.heldContainerID = containerID
         container.location = .crane
@@ -284,6 +327,11 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         }
         if let containerIndex = room.world.containers.firstIndex(where: { $0.id == containerID }) {
             room.world.containers[containerIndex] = container
+        }
+        if wasOnTruck,
+           !room.world.containers.contains(where: { $0.location == .destination(.truck) }) {
+            room.world.truckMotionPhase = .departingEmpty
+            room.world.truckMotionProgress = 0
         }
         rooms[activeRoomID] = room
         return .pickedUp(containerID)
@@ -384,6 +432,14 @@ public final class InProcessSandboxSession: SandboxSessionProtocol, @unchecked S
         }
         if let containerIndex = room.world.containers.firstIndex(where: { $0.id == containerID }) {
             room.world.containers[containerIndex] = container
+        }
+        if location == .destination(.truck) {
+            for index in room.world.containers.indices where room.world.containers[index].location == .destination(.truck) {
+                room.world.containers[index].location = .truckTransit
+                room.world.containers[index].loadingStatus = "Meegereden"
+            }
+            room.world.truckMotionPhase = .departingLoaded
+            room.world.truckMotionProgress = 0
         }
         return true
     }

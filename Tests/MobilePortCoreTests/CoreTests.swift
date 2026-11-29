@@ -69,6 +69,7 @@ final class UserProfileTests: XCTestCase {
 final class SandboxWorldTests: XCTestCase {
     private func move(_ session: InProcessSandboxSession, _ player: String, _ direction: CraneDirection, _ count: Int) {
         for _ in 0..<count {
+            _ = session.advanceTruckMotion(seconds: 0.1)
             XCTAssertTrue(session.moveCrane(craneID: "kraan-1", playerID: player, direction: direction))
         }
     }
@@ -240,7 +241,10 @@ final class SandboxWorldTests: XCTestCase {
             XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: destination))
             let delivered = session.roomSnapshot()!.world
             XCTAssertEqual(delivered.containers[2].length, .fortyFeet)
-            XCTAssertEqual(delivered.containers[2].location, .destination(destination))
+            XCTAssertEqual(
+                delivered.containers[2].location,
+                destination == .truck ? .truckTransit : .destination(destination)
+            )
             XCTAssertEqual(delivered.metrics.incidents, 0)
             setSpreaderLength(session, player, .twentyFeet)
         }
@@ -945,6 +949,94 @@ final class SandboxWorldTests: XCTestCase {
         XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .pickedUp(upper.id))
     }
 
+    func testTruckDeliveryMissionCountsOnlyGoalAfterLoadedTruckDeparts() {
+        let session = InProcessSandboxSession()
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        let mission = room.world.truckDeliveryMission!
+        let goal = room.world.containers.first(where: { $0.id == mission.targetContainerID })!
+        let other = room.world.containers.first(where: { $0.id != goal.id })!
+        XCTAssertEqual(goal.location, .source(.shortsea))
+        var world = room.world
+        world.cranes[0].ownerPlayerID = player
+        world.cranes[0].phase = .lifting
+        world.cranes[0].heldContainerID = other.id
+        world.cranes[0].positionX = 3
+        world.cranes[0].positionZ = 1.5
+        world.cranes[0].spreaderLevel = 0
+        world.cranes[0].spreaderLength = other.length
+        world.containers[world.containers.firstIndex(where: { $0.id == other.id })!].location = .crane
+        session.updateWorld(world)
+        XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .truck))
+        var snapshot = session.roomSnapshot()!
+        XCTAssertEqual(snapshot.world.containers.first(where: { $0.id == other.id })?.location, .truckTransit)
+        XCTAssertFalse(snapshot.world.truckDeliveryMission!.isCompleted)
+        for _ in 0..<10 { XCTAssertTrue(session.advanceTruckMotion(seconds: 0.1)) }
+        snapshot = session.roomSnapshot()!
+        XCTAssertEqual(snapshot.world.truckMotionPhase, .away)
+        XCTAssertFalse(snapshot.world.truckDeliveryMission!.isCompleted)
+
+        while session.roomSnapshot()!.world.truckMotionPhase != .ready {
+            XCTAssertTrue(session.advanceTruckMotion(seconds: 0.1))
+        }
+        snapshot = session.roomSnapshot()!
+        XCTAssertEqual(snapshot.world.truckMotionPhase, .ready)
+        var goalWorld = snapshot.world
+        goalWorld.cranes[0].phase = .selected
+        goalWorld.cranes[0].heldContainerID = nil
+        goalWorld.cranes[0].positionX = goal.sourcePosition.x
+        goalWorld.cranes[0].positionZ = goal.sourcePosition.z
+        goalWorld.cranes[0].spreaderLevel = 0
+        goalWorld.cranes[0].spreaderLength = goal.length
+        session.updateWorld(goalWorld)
+        XCTAssertEqual(session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player), .pickedUp(goal.id))
+
+        goalWorld = session.roomSnapshot()!.world
+        goalWorld.cranes[0].positionX = 3
+        goalWorld.cranes[0].positionZ = 1.5
+        goalWorld.cranes[0].spreaderLevel = 0
+        session.updateWorld(goalWorld)
+        XCTAssertTrue(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .truck))
+        snapshot = session.roomSnapshot()!
+        XCTAssertFalse(snapshot.world.truckDeliveryMission!.isCompleted)
+        XCTAssertEqual(snapshot.world.containers.first(where: { $0.id == goal.id })?.location, .truckTransit)
+        for _ in 0..<9 { XCTAssertTrue(session.advanceTruckMotion(seconds: 0.1)) }
+        XCTAssertFalse(session.roomSnapshot()!.world.truckDeliveryMission!.isCompleted)
+        XCTAssertTrue(session.advanceTruckMotion(seconds: 0.1))
+        snapshot = session.roomSnapshot()!
+        XCTAssertEqual(snapshot.world.truckMotionPhase, .away)
+        XCTAssertTrue(snapshot.world.truckDeliveryMission!.isCompleted)
+    }
+
+    func testLoadedTruckDepartsAfterItsCargoIsUnloaded() {
+        let session = InProcessSandboxSession(includeIncomingTruckCargo: true)
+        let room = session.joinOrCreate(playerName: "A")
+        let player = room.world.players[0].id
+        let incoming = room.world.containers.first(where: { $0.location == .destination(.truck) })!
+        XCTAssertEqual(room.world.truckMotionPhase, .ready)
+        XCTAssertTrue(session.claimCrane(playerID: player))
+        var world = session.roomSnapshot()!.world
+        world.cranes[0].positionX = 3
+        world.cranes[0].positionZ = 1.5
+        world.cranes[0].spreaderLevel = 0
+        world.cranes[0].spreaderLength = incoming.length
+        session.updateWorld(world)
+        XCTAssertEqual(
+            session.liftContainerAtSpreader(craneID: "kraan-1", playerID: player),
+            .pickedUp(incoming.id)
+        )
+        XCTAssertEqual(session.roomSnapshot()!.world.truckMotionPhase, .departingEmpty)
+        XCTAssertEqual(session.roomSnapshot()!.world.containers.first(where: { $0.id == incoming.id })?.location, .crane)
+        while session.roomSnapshot()!.world.truckMotionPhase != .away {
+            XCTAssertTrue(session.advanceTruckMotion(seconds: 0.1))
+        }
+        XCTAssertEqual(session.roomSnapshot()!.world.truckMotionPhase, .away)
+        XCTAssertFalse(session.lowerContainer(craneID: "kraan-1", playerID: player, destination: .truck))
+        XCTAssertEqual(SandboxWorldMutation.validateDrop(
+            world: session.roomSnapshot()!.world, craneID: "kraan-1", destination: .truck
+        ), .truckUnavailable)
+    }
+
     func testLiftAndDropStateMachine() {
         let session = InProcessSandboxSession(capacity: 2)
         let room = session.joinOrCreate(playerName: "A")
@@ -973,8 +1065,8 @@ final class SandboxWorldTests: XCTestCase {
 
         let snapshot = session.roomSnapshot()
         XCTAssertEqual(snapshot?.world.deliveredCount, 1)
-        XCTAssertEqual(snapshot?.world.containers[0].location, .destination(.truck))
-        XCTAssertEqual(snapshot?.world.containers[0].loadingStatus, "Gelost")
+        XCTAssertEqual(snapshot?.world.containers[0].location, .truckTransit)
+        XCTAssertEqual(snapshot?.world.containers[0].loadingStatus, "Meegereden")
         XCTAssertEqual(snapshot?.world.cranes[0].phase, .selected)
         XCTAssertNil(snapshot?.world.cranes[0].heldContainerID)
         let next = room.world.containers[1]

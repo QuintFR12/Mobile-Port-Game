@@ -1062,7 +1062,11 @@ struct HarborScene: View {
             let craneZ = world.cranes.first?.positionZ ?? -1
             let level = world.cranes.first?.spreaderLevel ?? 3
             let length = world.cranes.first?.visibleSpreaderLength ?? 1
-            worldEntity.addChild(HarborScene.makeCrane(positionX: Float(cranePosition), positionZ: Float(craneZ), level: level, length: length))
+            let craneEntity = HarborScene.makeCrane(
+                positionX: Float(cranePosition), positionZ: Float(craneZ), level: level, length: length
+            )
+            HarborScene.setOperatorCameraVisibility(cameraMode == .spreader, crane: craneEntity)
+            worldEntity.addChild(craneEntity)
             content.add(worldEntity)
         } update: { content in
             guard let worldEntity = content.entities.first(where: { $0.name == "sandbox-world" }) else { return }
@@ -1075,6 +1079,7 @@ struct HarborScene: View {
             if let crane = worldEntity.children.first(where: { $0.name == "live-crane" }) {
                 HarborScene.updateCrane(crane, positionX: Float(cranePosition), positionZ: Float(craneZ), level: level,
                                         length: world.cranes.first?.visibleSpreaderLength ?? 1)
+                HarborScene.setOperatorCameraVisibility(cameraMode == .spreader, crane: crane)
             }
 
             for container in world.containers {
@@ -1126,7 +1131,7 @@ struct HarborScene: View {
     static func updateCamera(_ camera: PerspectiveCamera, viewport: CGSize, mode: HarborCameraMode, crane: SandboxCrane?) {
         let aspect = Float(max(1, viewport.width) / max(1, viewport.height))
         let distance = max(12, 12 / max(0.5, aspect))
-        camera.camera.fieldOfViewInDegrees = mode == .spreader ? 68 : 55
+        camera.camera.fieldOfViewInDegrees = mode == .spreader ? 88 : 55
         switch mode {
         case .overview:
             let target = SIMD3<Float>(0, 0.8, -1.6)
@@ -1143,11 +1148,11 @@ struct HarborScene: View {
         case .spreader:
             let crane = crane ?? SandboxCrane(id: "kraan-1")
             let spreaderY = Float(HarborGeometry.containerBaseY + crane.spreaderLevel * HarborGeometry.levelHeight + 0.315)
-            let cameraPosition = SIMD3<Float>(Float(crane.positionX), 2.64, Float(crane.positionZ) + 0.10)
+            let cameraPosition = SIMD3<Float>(Float(crane.positionX), 2.64, Float(crane.positionZ) + 1.8)
             let target = SIMD3<Float>(
                 Float(crane.positionX),
-                max(0.08, spreaderY - 0.15),
-                Float(crane.positionZ) - 0.65
+                max(0.08, spreaderY - 0.9),
+                Float(crane.positionZ) - 0.6
             )
             camera.look(at: target, from: cameraPosition, relativeTo: nil)
         }
@@ -1343,6 +1348,12 @@ struct HarborScene: View {
             let endX = Float(length / 2 - 0.07)
             spreader.children.first(where: { $0.name == "spreader-left-lock" })?.position.x = -endX
             spreader.children.first(where: { $0.name == "spreader-right-lock" })?.position.x = endX
+        }
+    }
+
+    static func setOperatorCameraVisibility(_ isOperatorView: Bool, crane: Entity) {
+        for component in crane.children where component.name != "spreader" {
+            component.isEnabled = !isOperatorView
         }
     }
 
